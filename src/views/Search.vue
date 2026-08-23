@@ -12,7 +12,7 @@
       <span v-for="p in allPlatforms" :key="p"
         class="platform-filter"
         :class="{ active: selectedPlatform === p && !useThirdParty }"
-        :style="{ '--pf-color': platformColors[p] || '#6366f1' }"
+        :style="{ '--pf-color': platformColors[p] || '#ec4141' }"
         @click="selectPlatform(p)">{{ p }}</span>
       <span class="filter-divider">|</span>
       <span class="platform-filter hutao-search"

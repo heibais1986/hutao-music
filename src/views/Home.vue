@@ -354,7 +354,7 @@ watch(() => store.favVersion, async () => {
   border-radius: 2px;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 767px) {
   .fav-recent-tabs { gap: 16px; }
   .tab-title { font-size: 18px; }
   /* 手机端热门榜单速览只保留网易云音乐 */

@@ -44,7 +44,7 @@ const props = defineProps({
 const emit = defineEmits(['play', 'add', 'fav-changed'])
 
 const isFav = ref(false)
-const platformColor = platformColors[props.song.platform] || '#6366f1'
+const platformColor = platformColors[props.song.platform] || '#ec4141'
 const anim = ref('')
 let animTimer = null
 

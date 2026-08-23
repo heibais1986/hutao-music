@@ -5,22 +5,27 @@
 }
 
 :root {
-  --bg-primary: #0a0a0f;
-  --bg-secondary: #12121a;
-  --bg-card: #1a1a26;
-  --bg-hover: #24243a;
-  --text-primary: #f0f0f5;
-  --text-secondary: #8888a0;
-  --text-muted: #555570;
-  --accent: #6366f1;
-  --accent-light: #818cf8;
-  --accent-dark: #4f46e5;
-  --border-color: #2a2a3e;
+  /* ===== 网易云风格主题（仿网易云音乐配色） ===== */
+  /* 背景层：中性暗色系（网易云暗黑模式），去掉旧版的蓝紫倾向 */
+  --bg-primary: #0e0e11;
+  --bg-secondary: #16161a;
+  --bg-card: #1d1d22;
+  --bg-hover: #26262b;
+  --text-primary: #f0f0f3;
+  --text-secondary: #8e8e96;
+  --text-muted: #57575f;
+  /* 主色调：网易云标志性红色（现代版 #EC4141），全站按钮/高亮/激活态统一引用 */
+  --accent: #ec4141;
+  --accent-light: #f56a6a;
+  --accent-dark: #cf3030;
+  --border-color: #29292f;
   --shadow: 0 4px 24px rgba(0,0,0,0.4);
   --radius: 12px;
   --radius-sm: 8px;
   --nav-height: 64px;
   --player-height: 80px;
+  /* 底部 TabBar 高度：桌面/平板无 TabBar 为 0，手机端在媒体查询里赋值（播放条与页面留白据此避让） */
+  --tabbar-height: 0px;
 }
 
 html, body {
@@ -201,15 +206,18 @@ img {
 
 /* ===== 手机端适配（≤767px，避开 iPad 768px，桌面/平板默认样式不受影响） ===== */
 @media (max-width: 767px) {
-  /* 手机端导航栏变两层（logo+链接一行、搜索框一行）更高；播放条改双行布局更高 */
+  /* 手机端导航栏只保留 logo 一行（页面切换由底部 TabBar 承担）；播放条改双行布局更高 */
   :root {
-    --nav-height: 104px;
+    --nav-height: 56px;
     --player-height: 120px;
+    /* TabBar 高度含 iPhone 底部安全区，避免 Home 指示条遮挡 */
+    --tabbar-height: calc(52px + env(safe-area-inset-bottom, 0px));
   }
 
-  /* 页面内容收窄边距，让手机上内容充分利用宽度 */
+  /* 页面内容收窄边距；底部同时避让播放条与 TabBar 两层固定栏 */
   .page-container {
     padding: 16px 12px;
+    margin-bottom: calc(var(--player-height) + var(--tabbar-height));
   }
 
   .section-title {

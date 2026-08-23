@@ -30,7 +30,7 @@ defineProps({
   overflow: hidden;
   background: var(--bg-card);
   border: 2px solid var(--accent);
-  box-shadow: 0 0 24px rgba(99, 102, 241, 0.35);
+  box-shadow: 0 0 24px rgba(236, 65, 65, 0.35);
   animation: hutao-bounce 1s ease-in-out infinite;
 }
 

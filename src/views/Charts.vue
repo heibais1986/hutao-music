@@ -286,7 +286,7 @@ async function toggleFav(song) {
 .sublist-tab.active {
   color: var(--accent-light);
   border-color: var(--accent);
-  background: rgba(99, 102, 241, 0.08);
+  background: rgba(236, 65, 65, 0.08);
 }
 
 /* VIP 筛选标签 */
@@ -316,7 +316,7 @@ async function toggleFav(song) {
 .vip-filter-btn.active {
   color: var(--accent-light);
   border-color: var(--accent);
-  background: rgba(99, 102, 241, 0.08);
+  background: rgba(236, 65, 65, 0.08);
 }
 
 .chart-header-row, .chart-row {

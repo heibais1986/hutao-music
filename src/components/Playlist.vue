@@ -161,7 +161,7 @@ watch(() => store.showPlaylist, (v) => {
 }
 
 .playlist-item:hover { background: var(--bg-hover); }
-.playlist-item.active { background: rgba(99, 102, 241, 0.1); }
+.playlist-item.active { background: rgba(236, 65, 65, 0.12); }
 
 .item-cover {
   width: 40px;

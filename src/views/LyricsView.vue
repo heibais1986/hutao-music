@@ -129,8 +129,8 @@ const lyricsRef = ref(null)
 const lyricActiveEl = ref(null)
 const ringSpecRef = ref(null)
 let unregisterRingSpec = null
-// 播放器样式：disc=旋转圆盘（默认），vinyl=复古黑胶唱片，plain=经典无旋转，选择持久化到本地
-const playerStyle = ref(localStorage.getItem('lyricsPlayerStyle') || 'disc')
+// 播放器样式：vinyl=复古黑胶唱片（默认，仿网易云黑胶形态），disc=旋转圆盘，plain=经典无旋转，选择持久化到本地
+const playerStyle = ref(localStorage.getItem('lyricsPlayerStyle') || 'vinyl')
 // 封面图加载失败标记，用于回退显示黑胶唱片
 const coverBroken = ref(false)
 // LED环形频谱开关，持久化到本地
@@ -739,7 +739,7 @@ watch(ringSpecRef, (el) => {
 }
 
 /* 窄屏改为上下布局，圆盘缩小 */
-@media (max-width: 768px) {
+@media (max-width: 767px) {
   .lyrics-container {
     flex-direction: column;
     gap: 24px;

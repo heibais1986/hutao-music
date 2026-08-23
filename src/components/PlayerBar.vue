@@ -822,11 +822,12 @@ onUnmounted(() => {
 <style scoped>
 .player-bar {
   position: fixed;
-  bottom: 0;
+  /* bottom 跟随 --tabbar-height：桌面为 0 贴底；手机端抬升到 TabBar 之上（变量在 global.css 定义） */
+  bottom: var(--tabbar-height);
   left: 0;
   right: 0;
   height: var(--player-height);
-  background: rgba(12, 12, 20, 0.98);
+  background: rgba(16, 16, 20, 0.98);
   backdrop-filter: blur(20px);
   border-top: 1px solid var(--border-color);
   z-index: 200;
@@ -846,7 +847,7 @@ onUnmounted(() => {
 }
 .progress-bar { flex: 1; height: 20px; display: flex; align-items: center; cursor: pointer; }
 .progress-track { width: 100%; height: 3px; background: var(--border-color); border-radius: 2px; position: relative; }
-.progress-fill { height: 100%; background: white; border-radius: 2px; transition: width 0.1s linear; }
+.progress-fill { height: 100%; background: var(--accent); border-radius: 2px; transition: width 0.1s linear; }
 .progress-thumb { position: absolute; top: 50%; width: 12px; height: 12px; background: white; border-radius: 50%; transform: translate(-50%, -50%); opacity: 0; transition: opacity 0.2s; pointer-events: none; cursor: grab; }
 .progress-bar:hover .progress-thumb { opacity: 1; }
 .progress-bar:active .progress-thumb { cursor: grabbing; }
@@ -932,8 +933,16 @@ onUnmounted(() => {
   color: var(--accent-light);
 }
 
-.play-btn { width: 40px; height: 40px; color: var(--text-primary); font-size: 16px; }
-.play-btn:hover { color: var(--text-primary); background: var(--bg-hover); }
+/* 网易云标志性红色圆形播放键：白底红圈改为红底白标，全站唯一实底按钮突出主操作 */
+.play-btn {
+  width: 40px;
+  height: 40px;
+  font-size: 16px;
+  color: #fff !important;
+  background: linear-gradient(135deg, var(--accent), var(--accent-dark));
+  box-shadow: 0 2px 10px rgba(236, 65, 65, 0.4);
+}
+.play-btn:hover { color: #fff; opacity: 0.88; background: linear-gradient(135deg, var(--accent), var(--accent-dark)); }
 
 /* 音质选择：按钮 + 上浮菜单（强调视觉） */
 .quality-wrap { position: relative; }
@@ -1009,7 +1018,7 @@ onUnmounted(() => {
   text-align: center;
   font-weight: 700;
 }
-.quality-option:hover { background: rgba(99, 102, 241, 0.15); color: var(--text-primary); }
+.quality-option:hover { background: rgba(236, 65, 65, 0.15); color: var(--text-primary); }
 .quality-option.active { background: var(--accent); color: #fff; font-weight: 600; }
 
 .progress-area { width: 100%; cursor: pointer; }
@@ -1055,7 +1064,7 @@ onUnmounted(() => {
   max-width: 600px;
   max-height: 300px;
   overflow: hidden;
-  background: rgba(12, 12, 20, 0.96);
+  background: rgba(16, 16, 20, 0.96);
   border: 1px solid var(--border-color);
   border-bottom: none;
   border-radius: 12px 12px 0 0;

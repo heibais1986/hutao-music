@@ -35,7 +35,7 @@ const isApp = computed(() => typeof window !== 'undefined' && !!window.Capacitor
   left: 0;
   right: 0;
   height: var(--nav-height);
-  background: rgba(10, 10, 15, 0.95);
+  background: rgba(14, 14, 17, 0.95);
   backdrop-filter: blur(20px);
   border-bottom: 1px solid var(--border-color);
   z-index: 100;
@@ -54,34 +54,49 @@ const isApp = computed(() => typeof window !== 'undefined' && !!window.Capacitor
 .logo {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-shrink: 0;
 }
 
+/* 网易云标志性元素：红色圆角方块内嵌白色音符，替代旧版纯文字图标 */
 .logo-icon {
-  font-size: 28px;
-  color: var(--accent);
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, var(--accent), var(--accent-dark));
+  color: #fff;
+  font-size: 19px;
+  line-height: 1;
+  border-radius: 9px;
+  box-shadow: 0 2px 8px rgba(236, 65, 65, 0.35);
 }
 
+/* 标题改纯白粗体：去掉旧版蓝紫渐变字，贴近网易云的简洁白标 */
 .logo-text {
   font-size: 20px;
-  font-weight: 700;
-  background: linear-gradient(135deg, var(--accent-light), #a78bfa);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
+  font-weight: 800;
+  color: var(--text-primary);
+  letter-spacing: 1px;
 }
 
 .nav-links {
   display: flex;
   gap: 4px;
+  height: 100%;
 }
 
+/* 导航项：网易云桌面风格——文字导航 + 激活态底部红色短横线指示条 */
 .nav-link {
+  position: relative;
+  display: flex;
+  align-items: center;
   padding: 8px 16px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
   font-size: 15px;
   color: var(--text-secondary);
-  transition: all 0.2s;
+  transition: color 0.2s, background 0.2s;
 }
 
 .nav-link:hover {
@@ -91,42 +106,68 @@ const isApp = computed(() => typeof window !== 'undefined' && !!window.Capacitor
 
 .nav-link.active {
   color: var(--accent-light);
-  background: rgba(99, 102, 241, 0.1);
+  background: transparent;
+  font-weight: 600;
 }
 
+/* 激活态指示条：贴住导航栏底边（与网易云顶栏一致） */
+.nav-link.active::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  width: 24px;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: var(--accent);
+}
+
+/* APK 下载按钮：网易云红实底胶囊 */
 .download-link {
-  border: 1px solid var(--accent);
+  align-self: center;
+  height: auto;
+  padding: 7px 18px !important; /* 覆盖上方 16px 上下内边距，避免撑破单行高度 */
   border-radius: 999px;
-  background: rgba(99, 102, 241, 0.1);
+  color: #fff !important;
+  background: linear-gradient(135deg, var(--accent), var(--accent-dark));
   font-weight: 600;
   white-space: nowrap;
+  transition: opacity 0.2s;
+}
+
+.download-link::after {
+  display: none;
 }
 
 .download-link:hover {
-  background: rgba(99, 102, 241, 0.2);
-  color: var(--accent-light);
+  opacity: 0.85;
+  color: #fff;
+  background: linear-gradient(135deg, var(--accent), var(--accent-dark));
 }
 
-/* 手机端（≤767px）：导航栏收紧排版 */
+/* 手机端（≤767px）：页面切换已由底部 TabBar 承担，隐藏链接行只留 logo，
+   配合 global.css 把 --nav-height 收紧为单行 56px */
 @media (max-width: 767px) {
   .nav-inner {
-    flex-wrap: wrap;
-    align-content: center;
-    gap: 4px 12px;
     padding: 0 12px;
+    gap: 12px;
+  }
+
+  .logo-icon {
+    width: 30px;
+    height: 30px;
+    font-size: 17px;
+    border-radius: 8px;
   }
 
   .logo-text {
     font-size: 17px;
   }
 
-  .logo-icon {
-    font-size: 22px;
-  }
-
-  .nav-link {
-    padding: 6px 10px;
-    font-size: 13px;
+  .nav-links,
+  .download-link {
+    display: none;
   }
 }
 </style>
