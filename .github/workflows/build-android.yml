@@ -76,8 +76,11 @@ jobs:
 
       # 编译调试 APK（Android SDK 已预装在 GitHub 托管的 Ubuntu 机器上，
       # ANDROID_HOME 环境变量开箱即用，缺的组件 Gradle 会按已接受的许可自动补装）
+      # 注意：gradlew 在 android/ 子目录下，用 working-directory 切过去执行，
+      # 等价于本地 Windows 的 .\android\gradlew.bat -p android :app:assembleDebug
       - name: Assemble debug APK
-        run: ./gradlew -p android :app:assembleDebug --no-daemon
+        working-directory: android
+        run: ./gradlew :app:assembleDebug --no-daemon
 
       # 上传构建产物：在 Actions 运行页面的 Artifacts 区下载，APK 保持原文件名
       - name: Upload APK artifact
