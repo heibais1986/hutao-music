@@ -27,7 +27,7 @@
 |---|---|
 | 前端 | Vue 3 + TypeScript + Vite + Pinia + Vue Router |
 | 后端 | Node.js + Express + axios |
-| 部署 | Docker（单容器托管前后端） |
+| 部署 | Docker（单容器托管前后端）或 Cloudflare Workers（worker/ 目录） |
 
 ## 目录结构
 
@@ -45,6 +45,7 @@
 │   └── services/         # 各平台解析实现（netease / qqmusic / bilibili / douyin / migu）
 ├── Dockerfile            # 容器构建（安装依赖 + 构建前端）
 ├── docker-compose.yml    # 一键部署
+├── worker/               # Cloudflare Workers 版后端 + SPA 托管（与 Node 版功能对等）
 └── vite.config.ts        # Vite 配置（含 /api 开发代理）
 ```
 
@@ -152,6 +153,39 @@ server {
 ```
 
 > 容器间需处于同一自定义 Docker 网络（如 `webnet`，通过 `docker network connect` 加入），否则容器名无法解析。
+
+## Cloudflare Workers 部署
+
+`worker/` 目录提供与 Node 版功能对等的 Workers 实现：单个 Worker 同时托管前端 SPA、`/api` 接口、R2 安装包下载与 D1 访问日志，一条命令部署。业务解析代码直接复用 `server/services/`（axios/https 经构建期 alias 指向 fetch 垫片），Node 版与 Workers 版互不影响。
+
+首次部署（需先 `npx wrangler login` 登录 Cloudflare 账号）：
+
+```bash
+# 1. 创建 R2 桶（存 APK 安装包）与 D1 数据库（存访问日志）
+npx wrangler r2 bucket create hutao-music-downloads --location=apac
+npx wrangler d1 create hutao-music
+# 2. 把上一步输出的 database_id 填入 worker/wrangler.jsonc 的 d1_databases 段
+# 3. 初始化远端 D1 表结构
+npx wrangler d1 execute hutao-music --remote --file=schema.sql
+# 4. 构建前端并部署 Worker
+npm run worker:deploy
+```
+
+日常发布新版本只需重跑第 4 步。APK 发布流程（对应 Node 版的 server/downloads 目录）：
+
+```bash
+cd worker
+npx wrangler r2 object put hutao-music-downloads/version.json --file=../server/downloads/version.json
+npx wrangler r2 object put "hutao-music-downloads/胡桃音悦-1.0.4.apk" --file=<apk 路径>
+```
+
+本地调试：
+
+```bash
+npm run worker:dev   # 构建前端 + 启动本地 Worker（http://127.0.0.1:8787，D1/R2 自动本地模拟）
+```
+
+注意：Workers 出口 IP 在海外，各音乐平台/第三方解析接口的风控策略可能导致部分音源在 Node 版可用而 Workers 版不可用，上线前建议先在 `worker:dev` 里过一遍各平台的搜索与播放。
 
 ## API 概览
 

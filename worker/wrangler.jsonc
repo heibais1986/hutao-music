@@ -1,0 +1,55 @@
+// 胡桃音悦 Cloudflare Workers 部署配置
+// 单个 Worker 同时承载：前端 SPA 静态资源 + /api 接口 + R2 安装包下载 + D1 访问日志
+// 与 server/index.js（Node/Express 版）功能对等，二者可独立部署互不影响
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Worker 名称：部署后地址为 https://hutao-music.<账号子域>.workers.dev
+  "name": "hutao-music",
+  "main": "src/index.js",
+  // 兼容日期取较新版本，确保 nodejs_compat 覆盖 Buffer / node:crypto(md5) 等 API
+  "compatibility_date": "2026-08-01",
+  // 开启 Node 兼容层：services 里用到的 Buffer、crypto.createHash('md5') 依赖它
+  "compatibility_flags": ["nodejs_compat"],
+
+  // 模块别名（构建期替换，只影响 Worker 打包产物，不影响 Node 版 server/）：
+  // - axios → fetch 垫片：Workers 无 Node http 栈，真 axios 会选错适配器；垫片实现
+  //   项目实际用到的子集，业务代码零改动
+  // - https → 空壳垫片：services 仅用 new https.Agent({rejectUnauthorized:false})
+  //   忽略证书校验，Workers 的 fetch 无法跳过证书校验，提供空 Agent 保证调用不崩
+  "alias": {
+    "axios": "./src/shims/axios.js",
+    "https": "./src/shims/https-stub.js"
+  },
+
+  // 静态资源托管：直接发布前端构建产物 ../dist
+  // - 未匹配资源的请求按 SPA 规则回退 index.html（不进 Worker，零开销）
+  // - run_worker_first 强制 /api/* 与 /downloads/* 进入 Worker 处理，
+  //   避免 API 路径被静态资源层抢先响应 404/HTML
+  "assets": {
+    "directory": "../dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/downloads/*"]
+  },
+
+  // R2 存储桶：存放 APK 安装包与 version.json（对应 Node 版的 server/downloads 目录）
+  // bucket_name 首次部署前执行 `npx wrangler r2 bucket create hutao-music-downloads` 创建；
+  // 本地 wrangler dev 会自动模拟，无需提前创建
+  "r2_buckets": [
+    {
+      "binding": "DOWNLOADS",
+      "bucket_name": "hutao-music-downloads"
+    }
+  ],
+
+  // D1 数据库：访问日志落库（对应 Node 版的 server/log/access.json）
+  // database_id 首次部署前执行 `npx wrangler d1 create hutao-music` 后替换为真实 ID；
+  // 本地开发用占位符即可（--local 模式自动建本地 sqlite），建表语句见 schema.sql
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hutao-music",
+      "database_id": "20331cf7-2d67-49dc-b617-84f140f2510a"
+    }
+  ]
+}
