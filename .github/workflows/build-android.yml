@@ -1,0 +1,84 @@
+# 安卓 APK 云端编译流水线
+# 作用：推送 v* 标签或手动触发时，在 GitHub 的 Ubuntu 机器上完成「前端构建 → Capacitor 同步 → Gradle 打包」，
+# 产出调试版 APK 供下载（对应本地打包流程见 README 的 Android 章节）。
+# 使用前提：
+#   1. 仓库 Settings → Secrets and variables → Actions 配置 VITE_API_BASE
+#      （Secret 或 Variable 任选其一，值为服务器根地址如 https://xxx.workers.dev，不含 /api）
+#   2. 无需自建签名：产物为 debug 签名 APK，与现有分发方式一致
+name: Build Android APK
+
+on:
+  # 手动触发：Actions 页面点 Run workflow
+  workflow_dispatch:
+  # 推送 v 开头的标签时自动构建（配合版本发布流程）
+  push:
+    tags:
+      - 'v*'
+
+# 同一分支/标签的重复触发只保留最新一次，省排队时间与额度
+concurrency:
+  group: build-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # 首次冷构建约 5~8 分钟；设上限防止异常挂起烧额度
+    timeout-minutes: 40
+
+    steps:
+      # 拉取代码（含已提交的 android/ 工程，无需 cap add）
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 前端环境：项目要求 Node >= 20.19（vite 8），用 22 LTS
+      # cache: npm 依据根目录 package-lock.json 缓存依赖，加速后续安装
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      # JDK 21：AGP/Capacitor 8 要求；setup-java 自动设置 JAVA_HOME 并缓存 Gradle 依赖
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'gradle'
+
+      # 仓库在 Windows 上提交，gradlew 的可执行位可能没进 Git；
+      # Ubuntu 上直接跑 ./gradlew 会报 Permission denied，这里补一次
+      - name: Make gradlew executable
+        run: chmod +x android/gradlew
+
+      # CI 里用 npm ci 严格按 lockfile 安装，保证与本地构建一致且更快
+      # @capacitor/cli 与 @capacitor/android 已在 dependencies 中，无需额外安装
+      - name: Install dependencies
+        run: npm ci
+
+      # 构建前端产物到 dist/；API 地址只在本次会话注入，不写死进代码（与本地打包约定一致）
+      - name: Build web assets
+        run: npm run build
+        env:
+          # 优先读 Secret，未配置则回退 Variable；都没有时为空字符串，
+          # 前端 api.js 会退回相对路径 /api（网页同源模式），不影响编译通过
+          VITE_API_BASE: ${{ secrets.VITE_API_BASE || vars.VITE_API_BASE }}
+
+      # 把 dist/ 与插件配置同步进 android/ 工程（等价于本地的 npx cap sync android）
+      - name: Sync Capacitor
+        run: npx cap sync android
+
+      # 编译调试 APK（Android SDK 已预装在 GitHub 托管的 Ubuntu 机器上，
+      # ANDROID_HOME 环境变量开箱即用，缺的组件 Gradle 会按已接受的许可自动补装）
+      - name: Assemble debug APK
+        run: ./gradlew -p android :app:assembleDebug --no-daemon
+
+      # 上传构建产物：在 Actions 运行页面的 Artifacts 区下载，APK 保持原文件名
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hutao-music-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
