@@ -68,7 +68,7 @@ function isActive(tab) {
     padding-bottom: env(safe-area-inset-bottom, 0px); /* 高度含安全区，这里只做视觉兜底 */
     display: flex;
     align-items: stretch;
-    background: rgba(18, 18, 22, 0.98);
+    background: var(--bg-secondary); /* 跟随主题：深色为深灰底、浅色为白底 */
     backdrop-filter: blur(20px);
     border-top: 1px solid var(--border-color);
   }

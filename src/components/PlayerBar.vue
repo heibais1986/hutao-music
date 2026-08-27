@@ -827,7 +827,8 @@ onUnmounted(() => {
   left: 0;
   right: 0;
   height: var(--player-height);
-  background: rgba(16, 16, 20, 0.98);
+  /* 跟随主题底色的半透明面板：深色为深灰底、浅色为白底，避免白天黑色条刺眼 */
+  background: color-mix(in srgb, var(--bg-secondary) 97%, transparent);
   backdrop-filter: blur(20px);
   border-top: 1px solid var(--border-color);
   z-index: 200;
@@ -972,13 +973,13 @@ onUnmounted(() => {
   position: absolute;
   bottom: 44px;
   right: -8px;
-  background: #181830;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: var(--bg-secondary); /* 音质菜单：跟随主题底色 */
+  border: 1px solid var(--border-color);
   border-radius: 10px;
   padding: 6px;
   min-width: 124px;
   z-index: 100;
-  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.25);
 }
 /* 指向按钮的小箭头 */
 .quality-menu::before {
@@ -988,8 +989,8 @@ onUnmounted(() => {
   right: 20px;
   width: 10px;
   height: 10px;
-  background: #181830;
-  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  background: var(--bg-secondary); /* 与音质菜单同一底色，保证三角箭头无缝衔接 */
+  border-top: 1px solid var(--border-color);
   border-left: 1px solid rgba(255, 255, 255, 0.14);
   transform: rotate(45deg);
 }
@@ -1032,7 +1033,7 @@ onUnmounted(() => {
   bottom: 44px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(18, 18, 26, 0.95);
+  background: var(--bg-secondary); /* 悬浮面板：跟随主题底色，避免浅色主题下突兀的黑色块 */
   border: 1px solid var(--border-color);
   border-radius: 12px;
   padding: 16px 10px;
@@ -1047,7 +1048,7 @@ onUnmounted(() => {
   transform: translateX(-50%) rotate(45deg);
   width: 10px;
   height: 10px;
-  background: rgba(18, 18, 26, 0.95);
+  background: var(--bg-secondary); /* 悬浮面板：跟随主题底色，避免浅色主题下突兀的黑色块 */
   border-right: 1px solid var(--border-color);
   border-bottom: 1px solid var(--border-color);
 }
@@ -1064,7 +1065,7 @@ onUnmounted(() => {
   max-width: 600px;
   max-height: 300px;
   overflow: hidden;
-  background: rgba(16, 16, 20, 0.96);
+  background: var(--bg-secondary); /* 歌词面板：跟随主题底色 */
   border: 1px solid var(--border-color);
   border-bottom: none;
   border-radius: 12px 12px 0 0;

@@ -5,8 +5,8 @@
 }
 
 :root {
-  /* ===== 网易云风格主题（仿网易云音乐配色） ===== */
-  /* 背景层：中性暗色系（网易云暗黑模式），去掉旧版的蓝紫倾向 */
+  /* ===== 网易云风格主题（默认深色，仿网易云暗黑模式） ===== */
+  /* 背景层：中性暗色系，去掉旧版蓝紫倾向 */
   --bg-primary: #0e0e11;
   --bg-secondary: #16161a;
   --bg-card: #1d1d22;
@@ -26,6 +26,29 @@
   --player-height: 80px;
   /* 底部 TabBar 高度：桌面/平板无 TabBar 为 0，手机端在媒体查询里赋值（播放条与页面留白据此避让） */
   --tabbar-height: 0px;
+  /* 弹窗遮罩 & 悬浮半透明面板的底色（深浅主题取值不同，便于统一调整） */
+  --overlay: rgba(0, 0, 0, 0.7);
+}
+
+/* ===== 浅色主题：跟随系统。系统配色方案为浅色时覆盖上方深色变量 =====
+   改动都收敛在本媒体查询内，深色主题取值完全不受影响。
+   网易云浅色为「纯白背景 + 红黑对比」，故文字用近黑、背景用近白。 */
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg-primary: #f5f5f7;
+    --bg-secondary: #ffffff;
+    --bg-card: #ffffff;
+    --bg-hover: #f0f0f2;
+    --text-primary: #1a1a1e;
+    --text-secondary: #5f5f66;
+    --text-muted: #9a9aa2;
+    --accent: #ec4141;
+    --accent-light: #d63030;
+    --accent-dark: #c22624;
+    --border-color: #e3e3e8;
+    --shadow: 0 4px 24px rgba(0,0,0,0.1);
+    --overlay: rgba(0, 0, 0, 0.5);
+  }
 }
 
 html, body {
