@@ -4,9 +4,42 @@
   box-sizing: border-box;
 }
 
+/* ===== 主题配色 =====
+   默认（无 data-theme 属性）即浅色主题。
+   深色主题通过 <html data-theme="dark"> 触发（由主题 store 设置，
+   优先用用户手动选择，持久化到 localStorage；未选择时首次加载用系统偏好）。
+   手动切换比 prefers-color-scheme 可靠：Capacitor 安卓 WebView 对系统
+   media query 支持不稳定（此前浅色在 APK 里不生效即因此）。 */
+
+/* 浅色主题（默认）：网易云「纯白背景 + 红黑对比」 */
 :root {
-  /* ===== 网易云风格主题（默认深色，仿网易云暗黑模式） ===== */
-  /* 背景层：中性暗色系，去掉旧版蓝紫倾向 */
+  color-scheme: light; /* 原生滚动条/输入控件走浅色渲染，与主题一致 */
+  --bg-primary: #f5f5f7;
+  --bg-secondary: #ffffff;
+  --bg-card: #ffffff;
+  --bg-hover: #f0f0f2;
+  --text-primary: #1a1a1e;
+  --text-secondary: #5f5f66;
+  --text-muted: #9a9aa2;
+  /* 主色调：网易云标志性红色（现代版 #EC4141），全站按钮/高亮/激活态统一引用 */
+  --accent: #ec4141;
+  --accent-light: #d63030;
+  --accent-dark: #c22624;
+  --border-color: #e3e3e8;
+  --shadow: 0 4px 24px rgba(0,0,0,0.12);
+  --radius: 12px;
+  --radius-sm: 8px;
+  --nav-height: 64px;
+  --player-height: 80px;
+  /* 底部 TabBar 高度：桌面/平板无 TabBar 为 0，手机端在媒体查询里赋值（播放条与页面留白据此避让） */
+  --tabbar-height: 0px;
+  /* 弹窗遮罩：深浅主题取值不同 */
+  --overlay: rgba(0, 0, 0, 0.5);
+}
+
+/* 深色主题：网易云暗黑模式，仿网易云暗色观感 */
+:root[data-theme="dark"] {
+  color-scheme: dark; /* 原生滚动条/输入控件走深色渲染，与主题一致 */
   --bg-primary: #0e0e11;
   --bg-secondary: #16161a;
   --bg-card: #1d1d22;
@@ -14,41 +47,12 @@
   --text-primary: #f0f0f3;
   --text-secondary: #8e8e96;
   --text-muted: #57575f;
-  /* 主色调：网易云标志性红色（现代版 #EC4141），全站按钮/高亮/激活态统一引用 */
   --accent: #ec4141;
   --accent-light: #f56a6a;
   --accent-dark: #cf3030;
   --border-color: #29292f;
   --shadow: 0 4px 24px rgba(0,0,0,0.4);
-  --radius: 12px;
-  --radius-sm: 8px;
-  --nav-height: 64px;
-  --player-height: 80px;
-  /* 底部 TabBar 高度：桌面/平板无 TabBar 为 0，手机端在媒体查询里赋值（播放条与页面留白据此避让） */
-  --tabbar-height: 0px;
-  /* 弹窗遮罩 & 悬浮半透明面板的底色（深浅主题取值不同，便于统一调整） */
   --overlay: rgba(0, 0, 0, 0.7);
-}
-
-/* ===== 浅色主题：跟随系统。系统配色方案为浅色时覆盖上方深色变量 =====
-   改动都收敛在本媒体查询内，深色主题取值完全不受影响。
-   网易云浅色为「纯白背景 + 红黑对比」，故文字用近黑、背景用近白。 */
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg-primary: #f5f5f7;
-    --bg-secondary: #ffffff;
-    --bg-card: #ffffff;
-    --bg-hover: #f0f0f2;
-    --text-primary: #1a1a1e;
-    --text-secondary: #5f5f66;
-    --text-muted: #9a9aa2;
-    --accent: #ec4141;
-    --accent-light: #d63030;
-    --accent-dark: #c22624;
-    --border-color: #e3e3e8;
-    --shadow: 0 4px 24px rgba(0,0,0,0.1);
-    --overlay: rgba(0, 0, 0, 0.5);
-  }
 }
 
 html, body {

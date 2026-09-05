@@ -11,12 +11,23 @@
         </router-link>
         <a v-if="!isApp" href="/downloads/胡桃音悦-1.0.4.apk" download class="nav-link download-link">下载安卓版</a>
       </div>
+      <!-- 主题切换按钮：太阳=切换到浅色，月亮=切换到深色，桌面和手机 NavBar 均保留 -->
+      <button class="theme-toggle" type="button" :aria-label="isDark ? '切换到浅色' : '切换到深色'" @click="toggleTheme">
+        <svg v-if="isDark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="5" />
+          <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" />
+        </svg>
+        <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+        </svg>
+      </button>
     </div>
   </nav>
 </template>
 
 <script setup>
 import { computed } from 'vue'
+import { isDark, toggleTheme } from '../stores/theme'
 
 const navItems = [
   { path: '/', name: '首页' },
@@ -35,7 +46,7 @@ const isApp = computed(() => typeof window !== 'undefined' && !!window.Capacitor
   left: 0;
   right: 0;
   height: var(--nav-height);
-  background: rgba(14, 14, 17, 0.95);
+  background: color-mix(in srgb, var(--bg-secondary) 95%, transparent); /* 跟随主题的半透明顶栏 */
   backdrop-filter: blur(20px);
   border-bottom: 1px solid var(--border-color);
   z-index: 100;
@@ -144,6 +155,32 @@ const isApp = computed(() => typeof window !== 'undefined' && !!window.Capacitor
   opacity: 0.85;
   color: #fff;
   background: linear-gradient(135deg, var(--accent), var(--accent-dark));
+}
+
+/* 主题切换按钮：右对齐，无背景圆形图标钮，hover 淡灰即可 */
+.theme-toggle {
+  margin-left: auto;
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color 0.2s, background 0.2s;
+}
+
+.theme-toggle:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.theme-toggle svg {
+  width: 19px;
+  height: 19px;
 }
 
 /* 手机端（≤767px）：页面切换已由底部 TabBar 承担，隐藏链接行只留 logo，
