@@ -1,20 +1,27 @@
 <template>
-  <NavBar />
-  <main class="page-container">
-    <router-view v-slot="{ Component }">
-      <transition name="fade" mode="out-in">
-        <component :is="Component" />
-      </transition>
-    </router-view>
-  </main>
-  <footer class="site-footer">
-    <p>
-      本平台为技术学习与个人使用，不存储任何音乐资源，版权归各平台所有，仅限个人非商业试听使用。
-      <a href="javascript:;" class="footer-link" @click="showDisclaimer = true">查看免责声明</a>
-      <span class="footer-sep">&middot;</span>
-      <a class="footer-link" href="mailto:hutaolv@qq.com">反馈邮箱: hutaolv@qq.com</a>
-    </p>
-  </footer>
+  <!-- 应用外壳：桌面为「侧边栏 + 内容区」，平板/手机由 CSS 自动收为单列 -->
+  <div class="app-shell">
+    <NavBar />
+    <div class="app-content">
+      <main class="page-container">
+        <router-view v-slot="{ Component }">
+          <transition name="fade" mode="out-in">
+            <component :is="Component" />
+          </transition>
+        </router-view>
+      </main>
+      <footer class="site-footer">
+        <div class="footer-inner">
+          <span class="footer-brand">胡桃音悦</span>
+          <span class="footer-sep">&middot;</span>
+          <span>本平台为技术学习与个人使用，不存储任何音乐资源，版权归各平台所有，仅限个人非商业试听使用。</span>
+          <a href="javascript:;" class="footer-link" @click="showDisclaimer = true">查看免责声明</a>
+          <span class="footer-sep">&middot;</span>
+          <a class="footer-link" href="mailto:hutaolv@qq.com">反馈邮箱: hutaolv@qq.com</a>
+        </div>
+      </footer>
+    </div>
+  </div>
   <transition name="playerbar">
     <PlayerBar />
   </transition>
@@ -133,17 +140,38 @@ onMounted(() => {
 .playerbar-enter-active { transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1); }
 .playerbar-enter-from { transform: translateY(100%); }
 
+/* 页脚：单行说明 + 链接，底部为固定播放条留出安全距离 */
 .site-footer {
-  text-align: center;
-  padding: 14px 24px;
-  padding-bottom: calc(var(--player-height) + 14px);
+  padding: 10px 24px calc(var(--player-height) + 18px);
   font-size: 12px;
   color: var(--text-muted);
+}
+
+.footer-inner {
+  max-width: var(--content-max);
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 2px 0;
+  line-height: 1.7;
+  text-align: center;
+}
+
+.footer-brand {
+  font-weight: 700;
+  color: var(--text-secondary);
 }
 
 .footer-link {
   color: var(--accent-light);
   margin-left: 4px;
+  transition: opacity 0.2s;
+}
+
+.footer-link:hover {
+  opacity: 0.75;
 }
 
 .footer-sep {
@@ -157,6 +185,7 @@ onMounted(() => {
   inset: 0;
   z-index: 300;
   background: var(--overlay);
+  backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -169,8 +198,8 @@ onMounted(() => {
   max-height: 85vh;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
+  border-radius: 20px;
+  box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -180,35 +209,38 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 20px;
+  padding: 18px 24px;
   border-bottom: 1px solid var(--border-color);
 }
 
 .dialog-title {
   font-size: 16px;
-  font-weight: 700;
+  font-weight: 800;
+  letter-spacing: -0.01em;
 }
 
 .dialog-close {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 14px;
-  transition: background 0.2s;
+  color: var(--text-muted);
+  transition: background 0.2s, color 0.2s;
 }
 
 .dialog-close:hover {
   background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .dialog-body {
-  padding: 16px 20px;
+  padding: 18px 24px;
   overflow-y: auto;
   font-size: 13px;
-  line-height: 1.8;
+  line-height: 1.85;
   color: var(--text-secondary);
 }
 
@@ -266,11 +298,15 @@ onMounted(() => {
 }
 
 .dialog-btn {
-  padding: 9px 22px;
+  padding: 10px 24px;
   border-radius: 999px;
   font-size: 14px;
-  font-weight: 600;
-  transition: opacity 0.2s, background 0.2s;
+  font-weight: 700;
+  transition: opacity 0.2s, background 0.2s, transform 0.2s;
+}
+
+.dialog-btn:active {
+  transform: scale(0.97);
 }
 
 .dialog-btn.ghost {
@@ -284,22 +320,51 @@ onMounted(() => {
 
 .dialog-btn.primary {
   color: #fff;
-  background: var(--accent-light);
+  background: var(--gradient-accent);
+  box-shadow: 0 8px 18px rgba(236, 65, 65, 0.26);
 }
 
 .dialog-btn.primary:hover {
-  opacity: 0.85;
+  opacity: 0.9;
+}
+
+@media (max-width: 1023px) {
+  .site-footer {
+    padding-bottom: calc(var(--player-height) + 16px);
+  }
 }
 
 @media (max-width: 767px) {
+  .site-footer {
+    padding: 4px 14px calc(var(--player-height) + var(--tabbar-height) + 26px);
+    font-size: 11px;
+  }
+
+  .footer-inner {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .footer-sep {
+    display: none;
+  }
+
   .dialog-mask {
     padding: 12px;
     align-items: flex-end;
   }
 
   .dialog {
-    max-height: 85vh;
-    border-radius: var(--radius) var(--radius) 0 0;
+    max-height: 88vh;
+    border-radius: 20px 20px 0 0;
+  }
+
+  .dialog-head {
+    padding: 16px 18px;
+  }
+
+  .dialog-body {
+    padding: 16px 18px;
   }
 }
 </style>

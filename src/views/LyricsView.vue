@@ -740,11 +740,29 @@ watch(ringSpecRef, (el) => {
 
 /* 窄屏改为上下布局，圆盘缩小 */
 @media (max-width: 767px) {
+  /* 手机端歌词页改为全屏沉浸层：盖住顶部导航，保留播放条可操作 */
+  .lyrics-view {
+    z-index: 130;
+  }
+
   .lyrics-container {
     flex-direction: column;
-    gap: 24px;
-    padding: 24px 16px;
+    gap: 18px;
+    padding: 20px 16px;
+    /* 预留底部播放条空间，避免歌词被迷你播放器遮挡 */
+    max-height: calc(100vh - var(--player-height) - 90px);
   }
+
+  /* disc / vinyl / plain 的横向规则优先级更高，这里显式覆盖成上下布局 */
+  .lyrics-container.disc,
+  .lyrics-container.vinyl,
+  .lyrics-container.plain {
+    flex-direction: column;
+    align-items: center;
+    gap: 18px;
+    max-width: 100%;
+  }
+
   .side-panel { width: 100%; }
   .album-art-wrap { width: 180px; height: 180px; border-radius: 50%; }
   .album-art-wrap.with-spectrum { width: 150px; height: 150px; }
@@ -757,7 +775,11 @@ watch(ringSpecRef, (el) => {
     height: calc(100% + 120px);
   }
   .song-info-art { width: 80px; height: 80px; }
-  .lyrics-scroll { max-height: 40vh; }
+  /* 手机上不需要给「桌面歌词」留入口，隐藏后把空间让给歌词 */
+  .desktop-btn { display: none; }
+  .lyrics-scroll { max-height: 30vh; padding: 10px 0; }
+  .lyric-line { font-size: 16px; line-height: 2; }
+  .lyric-line.active { font-size: 20px; }
 }
 
 /* 手机端（≤767px，避开 iPad 768px）：隐藏横排样式切换，改为齿轮设置按钮 + 底部弹出面板 */

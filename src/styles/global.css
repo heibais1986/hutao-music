@@ -11,30 +11,49 @@
    手动切换比 prefers-color-scheme 可靠：Capacitor 安卓 WebView 对系统
    media query 支持不稳定（此前浅色在 APK 里不生效即因此）。 */
 
-/* 浅色主题（默认）：网易云「纯白背景 + 红黑对比」 */
+/* 浅色主题（默认）：网易云「暖白背景 + 红黑对比 + 轻玻璃质感」 */
 :root {
   color-scheme: light; /* 原生滚动条/输入控件走浅色渲染，与主题一致 */
-  --bg-primary: #f5f5f7;
+  --bg-primary: #f6f6f8;
   --bg-secondary: #ffffff;
   --bg-card: #ffffff;
-  --bg-hover: #f0f0f2;
-  --text-primary: #1a1a1e;
-  --text-secondary: #5f5f66;
-  --text-muted: #9a9aa2;
+  --bg-hover: #f1f1f4;
+  --bg-soft: #fafafc;
+  --text-primary: #17171b;
+  --text-secondary: #5c5c66;
+  --text-muted: #9696a1;
   /* 主色调：网易云标志性红色（现代版 #EC4141），全站按钮/高亮/激活态统一引用 */
   --accent: #ec4141;
-  --accent-light: #d63030;
-  --accent-dark: #c22624;
-  --border-color: #e3e3e8;
-  --shadow: 0 4px 24px rgba(0,0,0,0.12);
-  --radius: 12px;
-  --radius-sm: 8px;
+  --accent-light: #f65a5a;
+  --accent-dark: #cf2f2f;
+  --accent-soft: rgba(236, 65, 65, 0.1);
+  --accent-softer: rgba(236, 65, 65, 0.06);
+  --gold: #e3a13a;
+  --green: #10b981;
+  --border-color: #ececf0;
+  --border-strong: #dedee5;
+  --shadow-sm: 0 1px 2px rgba(20, 20, 35, 0.04), 0 2px 8px rgba(20, 20, 35, 0.04);
+  --shadow: 0 10px 32px rgba(20, 20, 35, 0.08);
+  --shadow-lg: 0 22px 56px rgba(20, 20, 35, 0.14);
+  --radius: 18px;
+  --radius-sm: 12px;
+  --radius-xs: 8px;
+  --radius-pill: 999px;
+  /* 桌面左侧固定侧边栏宽度；平板/手机在媒体查询里改为 0 */
+  --sidebar-width: 248px;
   --nav-height: 64px;
-  --player-height: 80px;
-  /* 底部 TabBar 高度：桌面/平板无 TabBar 为 0，手机端在媒体查询里赋值（播放条与页面留白据此避让） */
+  --player-height: 86px;
+  /* 底部 TabBar 高度：桌面/平板无 TabBar 为 0，手机端在媒体查询里赋值 */
   --tabbar-height: 0px;
+  /* 内容区最大宽度：超宽屏下保持阅读舒适 */
+  --content-max: 1280px;
+  /* 统一缓动，所有 hover / 展开动画尽量复用，观感更一致 */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
   /* 弹窗遮罩：深浅主题取值不同 */
-  --overlay: rgba(0, 0, 0, 0.5);
+  --overlay: rgba(14, 14, 20, 0.45);
+  /* 网易云式红色渐变，用于播放键、主按钮、封面光晕 */
+  --gradient-accent: linear-gradient(135deg, #ff6565 0%, #ec4141 55%, #cf2f2f 100%);
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
 }
 
 /* 深色主题：网易云暗黑模式，仿网易云暗色观感 */
@@ -42,25 +61,44 @@
   color-scheme: dark; /* 原生滚动条/输入控件走深色渲染，与主题一致 */
   --bg-primary: #0e0e11;
   --bg-secondary: #16161a;
-  --bg-card: #1d1d22;
-  --bg-hover: #26262b;
-  --text-primary: #f0f0f3;
-  --text-secondary: #8e8e96;
-  --text-muted: #57575f;
+  --bg-card: #1c1c22;
+  --bg-hover: #26262d;
+  --bg-soft: #191920;
+  --text-primary: #f2f2f5;
+  --text-secondary: #9a9aa5;
+  --text-muted: #5f5f6a;
   --accent: #ec4141;
-  --accent-light: #f56a6a;
+  --accent-light: #ff6b6b;
   --accent-dark: #cf3030;
-  --border-color: #29292f;
-  --shadow: 0 4px 24px rgba(0,0,0,0.4);
-  --overlay: rgba(0, 0, 0, 0.7);
+  --accent-soft: rgba(236, 65, 65, 0.16);
+  --accent-softer: rgba(236, 65, 65, 0.08);
+  --gold: #f0b552;
+  --border-color: #26262d;
+  --border-strong: #33333c;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 26px 64px rgba(0, 0, 0, 0.6);
+  --overlay: rgba(0, 0, 0, 0.66);
 }
 
 html, body {
   height: 100%;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-  background: var(--bg-primary);
+  font-family: var(--font-sans);
+  background-color: var(--bg-primary);
+  /* 顶部两团极淡的品牌色光晕，避免大面积纯色显得单调 */
+  background-image:
+    radial-gradient(900px 420px at 78% -8%, rgba(236, 65, 65, 0.07), transparent 62%),
+    radial-gradient(720px 360px at 6% 2%, rgba(255, 176, 92, 0.05), transparent 60%);
+  background-attachment: fixed;
   color: var(--text-primary);
   overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--accent);
+  color: #fff;
 }
 
 #app {
@@ -83,6 +121,14 @@ button {
   font-family: inherit;
 }
 
+button:focus-visible,
+a:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
 input {
   border: none;
   outline: none;
@@ -100,33 +146,54 @@ img {
 }
 
 ::-webkit-scrollbar {
-  width: 6px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--border-color);
-  border-radius: 3px;
+  background: var(--border-strong);
+  border-radius: 4px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
+  background-clip: padding-box;
+  border: 2px solid transparent;
+}
+
+/* ===== 应用骨架：桌面为「左侧边栏 + 右侧内容」，平板/手机为单列 ===== */
+.app-shell {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.app-content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  /* 桌面端内容整体让开固定侧边栏；平板/手机在媒体查询里归零 */
+  margin-left: var(--sidebar-width);
 }
 
 .page-container {
   flex: 1;
-  padding: 24px 32px;
-  margin-top: var(--nav-height);
-  margin-bottom: var(--player-height);
-  max-width: 1400px;
   width: 100%;
-  margin-left: auto;
-  margin-right: auto;
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: 34px 36px 26px;
 }
 
+/* ===== 通用排版 / 组件 ===== */
 .section-title {
-  font-size: 24px;
-  font-weight: 700;
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
   margin-bottom: 20px;
   color: var(--text-primary);
 }
@@ -135,6 +202,110 @@ img {
   font-size: 14px;
   color: var(--text-secondary);
   margin-bottom: 24px;
+}
+
+/* 小节标题行：左侧标题 + 右侧「查看全部」链接 */
+.section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.section-head .section-title {
+  margin-bottom: 0;
+}
+
+/* 标题上方的小号英文标签，增加版式层次（网易云歌单页的常见做法） */
+.eyebrow {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 7px;
+}
+
+.section-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 6px 10px;
+  border-radius: var(--radius-pill);
+  transition: color 0.2s, background 0.2s;
+}
+
+.section-link:hover {
+  color: var(--accent);
+  background: var(--accent-softer);
+}
+
+.card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+
+/* 主按钮：网易云红渐变胶囊 */
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 42px;
+  padding: 0 22px;
+  border-radius: var(--radius-pill);
+  font-size: 14px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--gradient-accent);
+  box-shadow: 0 8px 20px rgba(236, 65, 65, 0.28);
+  transition: transform 0.2s var(--ease), box-shadow 0.2s var(--ease), opacity 0.2s;
+}
+
+.btn-primary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 12px 26px rgba(236, 65, 65, 0.36);
+}
+
+.btn-primary:active {
+  transform: scale(0.97);
+}
+
+.btn-primary:disabled {
+  opacity: 0.5;
+  cursor: default;
+  transform: none;
+  box-shadow: none;
+}
+
+.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 42px;
+  padding: 0 20px;
+  border-radius: var(--radius-pill);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  transition: color 0.2s, border-color 0.2s, background 0.2s, transform 0.2s var(--ease);
+}
+
+.btn-ghost:hover {
+  color: var(--accent);
+  border-color: var(--accent-soft);
+  background: var(--accent-softer);
+  transform: translateY(-1px);
 }
 
 .card-grid {
@@ -148,10 +319,18 @@ img {
   justify-content: center;
 }
 
-.fade-enter-active, .fade-leave-active {
-  transition: opacity 0.3s ease;
+/* 统一页面切换动画：轻微上浮 + 淡入，比纯淡入更有层次 */
+.fade-enter-active {
+  transition: opacity 0.28s ease, transform 0.28s var(--ease);
 }
-.fade-enter-from, .fade-leave-to {
+.fade-leave-active {
+  transition: opacity 0.16s ease;
+}
+.fade-enter-from {
+  opacity: 0;
+  transform: translateY(10px);
+}
+.fade-leave-to {
   opacity: 0;
 }
 
@@ -231,20 +410,45 @@ img {
   100%    { transform: rotate(42deg) scaleX(1); opacity: 0; }
 }
 
-/* ===== 手机端适配（≤767px，避开 iPad 768px，桌面/平板默认样式不受影响） ===== */
-@media (max-width: 767px) {
-  /* 手机端导航栏只保留 logo 一行（页面切换由底部 TabBar 承担）；播放条改双行布局更高 */
+/* 骨架屏微光：首页榜单加载时使用，避免大片空白 */
+@keyframes skeleton-shimmer {
+  0%   { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+.skeleton {
+  background: linear-gradient(90deg, var(--bg-hover) 25%, var(--bg-soft) 37%, var(--bg-hover) 63%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.4s ease infinite;
+  border-radius: var(--radius-xs);
+}
+
+/* ===== 平板（768–1023px）：取消侧边栏，回到顶部导航 ===== */
+@media (max-width: 1023px) {
   :root {
-    --nav-height: 56px;
-    --player-height: 120px;
-    /* TabBar 高度含 iPhone 底部安全区，避免 Home 指示条遮挡 */
-    --tabbar-height: calc(52px + env(safe-area-inset-bottom, 0px));
+    --sidebar-width: 0px;
+    --nav-height: 64px;
   }
 
-  /* 页面内容收窄边距；底部同时避让播放条与 TabBar 两层固定栏 */
   .page-container {
-    padding: 16px 12px;
-    margin-bottom: calc(var(--player-height) + var(--tabbar-height));
+    padding: calc(var(--nav-height) + 26px) 24px 24px;
+  }
+}
+
+/* ===== 手机端适配（≤767px，避开 iPad 768px，桌面/平板默认样式不受影响） ===== */
+@media (max-width: 767px) {
+  :root {
+    --nav-height: 56px;
+    /* 手机播放条改为悬浮迷你卡，高度 64px，底部再让开 TabBar */
+    --player-height: 64px;
+    /* TabBar 高度含 iPhone 底部安全区，避免 Home 指示条遮挡 */
+    --tabbar-height: calc(58px + env(safe-area-inset-bottom, 0px));
+    --radius: 16px;
+    --content-max: 100%;
+  }
+
+  .page-container {
+    padding: calc(var(--nav-height) + 14px) 14px 14px;
   }
 
   .section-title {
@@ -255,5 +459,19 @@ img {
   .section-subtitle {
     font-size: 13px;
     margin-bottom: 16px;
+  }
+
+  .section-head {
+    margin-bottom: 14px;
+  }
+
+  .eyebrow {
+    font-size: 10px;
+    margin-bottom: 5px;
+  }
+
+  .section-link {
+    font-size: 12px;
+    padding: 4px 6px;
   }
 }

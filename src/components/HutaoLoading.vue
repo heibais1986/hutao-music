@@ -20,18 +20,30 @@ defineProps({
   align-items: center;
   justify-content: center;
   gap: 14px;
-  padding: 36px 16px;
+  padding: 40px 16px;
 }
 
+/* 圆形封面外圈加旋转光弧，比单纯的上下跳动更有「正在加载」的动感 */
 .hutao-loading-figure {
-  width: 72px;
-  height: 72px;
+  position: relative;
+  width: 68px;
+  height: 68px;
   border-radius: 50%;
   overflow: hidden;
   background: var(--bg-card);
   border: 2px solid var(--accent);
-  box-shadow: 0 0 24px rgba(236, 65, 65, 0.35);
-  animation: hutao-bounce 1s ease-in-out infinite;
+  box-shadow: 0 0 0 6px var(--accent-softer), 0 10px 28px rgba(236, 65, 65, 0.28);
+  animation: hutao-bounce 1.4s ease-in-out infinite;
+}
+
+.hutao-loading-figure::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  border-top-color: rgba(255, 255, 255, 0.8);
+  animation: hutao-spin 1.1s linear infinite;
 }
 
 .hutao-loading-img {
@@ -41,10 +53,10 @@ defineProps({
 }
 
 .hutao-loading-text {
-  font-size: 14px;
+  font-size: 13px;
   color: var(--text-secondary);
-  font-weight: 500;
-  letter-spacing: 0.5px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
 }
 
 /* 省略号三点动画 */
@@ -55,7 +67,11 @@ defineProps({
 
 @keyframes hutao-bounce {
   0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-8px); }
+  50% { transform: translateY(-7px); }
+}
+
+@keyframes hutao-spin {
+  to { transform: rotate(360deg); }
 }
 
 @keyframes hutao-dots {
@@ -67,8 +83,8 @@ defineProps({
 }
 
 @media (max-width: 767px) {
-  .hutao-loading { padding: 24px 12px; gap: 10px; }
+  .hutao-loading { padding: 28px 12px; gap: 10px; }
   .hutao-loading-figure { width: 56px; height: 56px; }
-  .hutao-loading-text { font-size: 13px; }
+  .hutao-loading-text { font-size: 12.5px; }
 }
 </style>

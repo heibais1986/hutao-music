@@ -36,7 +36,7 @@
 
       <div class="player-center">
         <div class="controls">
-          <button class="ctrl-btn" @click="store.togglePlayMode" :title="playModeText">
+          <button class="ctrl-btn mode-btn" @click="store.togglePlayMode" :title="playModeText">
             <!-- 顺序播放：列表+播放箭头 -->
             <svg v-if="store.playMode === 'sequence'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/>
@@ -55,12 +55,12 @@
               <line x1="4" y1="4" x2="9" y2="9"/>
             </svg>
           </button>
-          <button class="ctrl-btn" @click="store.playPrev">&#x23EE;</button>
+          <button class="ctrl-btn prev-btn" @click="store.playPrev">&#x23EE;</button>
           <button class="ctrl-btn play-btn" @click="store.togglePlay">
             <span v-if="store.isPlaying">&#x23F8;</span>
             <span v-else>&#x25B6;</span>
           </button>
-          <button class="ctrl-btn" @click="store.playNext">&#x23ED;</button>
+          <button class="ctrl-btn next-btn" @click="store.playNext">&#x23ED;</button>
           <button class="ctrl-btn spectrum-btn" :class="{ active: showSpectrum }" @click="toggleSpectrum" title="频谱开关">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
               <rect x="4" y="14" width="3" height="6" rx="1"/>
@@ -820,6 +820,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+/* ===== 桌面播放条：半透明毛玻璃 + 顶部细进度线 ===== */
 .player-bar {
   position: fixed;
   /* bottom 跟随 --tabbar-height：桌面为 0 贴底；手机端抬升到 TabBar 之上（变量在 global.css 定义） */
@@ -827,10 +828,10 @@ onUnmounted(() => {
   left: 0;
   right: 0;
   height: var(--player-height);
-  /* 跟随主题底色的半透明面板：深色为深灰底、浅色为白底，避免白天黑色条刺眼 */
-  background: color-mix(in srgb, var(--bg-secondary) 97%, transparent);
-  backdrop-filter: blur(20px);
+  background: color-mix(in srgb, var(--bg-secondary) 92%, transparent);
+  backdrop-filter: blur(28px) saturate(150%);
   border-top: 1px solid var(--border-color);
+  box-shadow: 0 -10px 36px rgba(20, 20, 35, 0.06);
   z-index: 200;
 }
 
@@ -843,13 +844,49 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 32px;
+  padding: 0 36px;
   cursor: pointer;
 }
-.progress-bar { flex: 1; height: 20px; display: flex; align-items: center; cursor: pointer; }
-.progress-track { width: 100%; height: 3px; background: var(--border-color); border-radius: 2px; position: relative; }
-.progress-fill { height: 100%; background: var(--accent); border-radius: 2px; transition: width 0.1s linear; }
-.progress-thumb { position: absolute; top: 50%; width: 12px; height: 12px; background: white; border-radius: 50%; transform: translate(-50%, -50%); opacity: 0; transition: opacity 0.2s; pointer-events: none; cursor: grab; }
+
+.progress-bar {
+  flex: 1;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.progress-track {
+  width: 100%;
+  height: 3px;
+  background: var(--border-color);
+  border-radius: 3px;
+  position: relative;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--gradient-accent);
+  border-radius: 3px;
+  transition: width 0.1s linear;
+}
+
+.progress-thumb {
+  position: absolute;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  background: #fff;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  transition: opacity 0.2s;
+  pointer-events: none;
+  cursor: grab;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.25);
+}
+
 .progress-bar:hover .progress-thumb { opacity: 1; }
 .progress-bar:active .progress-thumb { cursor: grabbing; }
 .progress-bar:hover .progress-track { height: 5px; }
@@ -860,22 +897,57 @@ onUnmounted(() => {
 .progress-area.dragging .progress-track { height: 5px; }
 .progress-area.dragging .progress-fill { height: 5px; }
 
+.time {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  min-width: 35px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
 .player-inner {
-  max-width: 1400px;
+  max-width: 1440px;
   margin: 0 auto;
-  padding: 0 32px;
+  padding: 0 36px;
   height: 100%;
   display: flex;
   align-items: center;
   gap: 24px;
 }
 
-.player-left { width: 280px; flex-shrink: 0; }
+/* ===== 左：歌曲信息 ===== */
+.player-left {
+  width: 300px;
+  flex-shrink: 0;
+}
 
-.song-info { display: flex; align-items: center; gap: 12px; }
-.cover-wrap { position: relative; width: 48px; height: 48px; flex-shrink: 0; cursor: pointer; border-radius: 8px; overflow: hidden; }
+.song-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.cover-wrap {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  flex-shrink: 0;
+  cursor: pointer;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 4px 14px rgba(20, 20, 35, 0.18);
+}
+
 .cover-wrap:hover .cover-expand { opacity: 1; }
-.song-info .cover { width: 48px; height: 48px; border-radius: 8px; object-fit: cover; display: block; }
+
+.song-info .cover {
+  width: 52px;
+  height: 52px;
+  border-radius: 12px;
+  object-fit: cover;
+  display: block;
+}
+
 /* 迷你频谱：覆盖在封面的底部，播放时随节奏跳动 */
 .mini-spectrum {
   position: absolute;
@@ -886,71 +958,175 @@ onUnmounted(() => {
   pointer-events: none;
   opacity: 0.85;
 }
+
 .cover-expand {
-  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-  background: rgba(0,0,0,0.45); opacity: 0; transition: opacity 0.2s;
-  border-radius: 8px; color: white;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  transition: opacity 0.2s;
+  border-radius: 12px;
+  color: white;
 }
-.song-info .text .title { font-size: 14px; font-weight: 600; color: var(--text-primary); max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.song-info .text .artist { font-size: 12px; color: var(--text-secondary); margin-top: 2px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.song-info .text {
+  min-width: 0;
+}
+
+.song-info .text .title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.song-info .text .artist {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 3px;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .song-info.empty .text .title { color: var(--text-muted); }
 
-.fav-btn { font-size: 18px; color: var(--text-muted); transition: color 0.2s, transform 0.2s; margin-left: auto; }
-.fav-btn:hover { color: var(--text-secondary); }
+.fav-btn {
+  font-size: 17px;
+  color: var(--text-muted);
+  transition: color 0.2s, transform 0.2s;
+  margin-left: auto;
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.fav-btn:hover { color: var(--accent); background: var(--bg-hover); }
 .fav-btn.favorited { color: #ef4444; }
 
-.player-center { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 8px; }
-.controls { display: flex; align-items: center; gap: 16px; }
+/* ===== 中：控制按钮 ===== */
+.player-center {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
 
-.ctrl-btn { font-size: 18px; color: var(--text-secondary); transition: color 0.2s; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; border-radius: 50%; cursor: pointer; background: transparent; }
-.ctrl-btn:hover { color: var(--text-primary); background: var(--bg-hover); }
-.ctrl-btn.active { color: var(--accent-light); background: transparent; }
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.ctrl-btn {
+  font-size: 17px;
+  color: var(--text-secondary);
+  transition: color 0.2s, background 0.2s, transform 0.2s;
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  cursor: pointer;
+  background: transparent;
+  flex-shrink: 0;
+}
+
+.ctrl-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.ctrl-btn:active {
+  transform: scale(0.92);
+}
+
+.ctrl-btn.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
 
 /* 颜色选择按钮 */
 .color-btn { padding: 0; }
+
 .color-dot {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  border: 1.5px solid rgba(255,255,255,0.3);
+  border: 1.5px solid rgba(255, 255, 255, 0.3);
 }
+
 .color-dot.rainbow {
   background: linear-gradient(135deg, #22d3ee, #818cf8, #f472b6);
 }
+
 .color-dot.amber {
   background: linear-gradient(135deg, #fbbf24, #f59e0b, #d97706);
 }
+
 .color-btn.active .color-dot {
   border-color: #fff;
-  box-shadow: 0 0 6px rgba(255,255,255,0.4);
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.4);
 }
 
 /* 频谱样式选择按钮 */
 .style-btn {
   width: 28px !important;
-  height: 28px;
-}
-.style-btn.active {
-  color: var(--accent-light);
+  height: 28px !important;
 }
 
-/* 网易云标志性红色圆形播放键：白底红圈改为红底白标，全站唯一实底按钮突出主操作 */
+.style-btn.active {
+  color: var(--accent);
+}
+
+/* 网易云标志性红色圆形播放键：全站唯一实底按钮突出主操作 */
 .play-btn {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   font-size: 16px;
   color: #fff !important;
-  background: linear-gradient(135deg, var(--accent), var(--accent-dark));
-  box-shadow: 0 2px 10px rgba(236, 65, 65, 0.4);
+  background: var(--gradient-accent);
+  box-shadow: 0 6px 18px rgba(236, 65, 65, 0.34);
 }
-.play-btn:hover { color: #fff; opacity: 0.88; background: linear-gradient(135deg, var(--accent), var(--accent-dark)); }
 
-/* 音质选择：按钮 + 上浮菜单（强调视觉） */
+.play-btn:hover {
+  color: #fff;
+  opacity: 0.92;
+  background: var(--gradient-accent);
+  transform: scale(1.03);
+}
+
+/* ===== 右：音质 / 歌词 / 音量 ===== */
+.player-right {
+  width: 240px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
 .quality-wrap { position: relative; }
+
 .quality-btn {
-  font-size: 12px;
+  font-size: 11.5px;
+  font-weight: 600;
   width: auto;
-  min-width: 52px;
+  min-width: 54px;
   height: 28px;
   padding: 0 10px;
   display: flex;
@@ -958,42 +1134,54 @@ onUnmounted(() => {
   justify-content: center;
   gap: 3px;
   border: 1px solid var(--border-color);
-  border-radius: 14px;
+  border-radius: 999px;
   color: var(--text-secondary);
   white-space: nowrap;
   flex-shrink: 0;
   transition: all 0.2s;
 }
-.quality-btn:hover { border-color: var(--accent); color: var(--text-primary); }
+
+.quality-btn:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
 /* 非标准音质时按钮高亮，提示当前正在用高音质/无损 */
-.quality-btn.boosted { border-color: var(--accent); color: var(--accent-light); }
-.quality-caret { font-size: 9px; opacity: 0.75; }
+.quality-btn.boosted {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-softer);
+}
+
+.quality-caret { font-size: 8px; opacity: 0.7; }
 
 .quality-menu {
   position: absolute;
   bottom: 44px;
   right: -8px;
-  background: var(--bg-secondary); /* 音质菜单：跟随主题底色 */
+  background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 10px;
+  border-radius: 14px;
   padding: 6px;
-  min-width: 124px;
+  min-width: 128px;
   z-index: 100;
-  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--shadow-lg);
 }
+
 /* 指向按钮的小箭头 */
 .quality-menu::before {
   content: '';
   position: absolute;
   top: -5px;
-  right: 20px;
+  right: 22px;
   width: 10px;
   height: 10px;
-  background: var(--bg-secondary); /* 与音质菜单同一底色，保证三角箭头无缝衔接 */
+  background: var(--bg-secondary);
   border-top: 1px solid var(--border-color);
-  border-left: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: 1px solid var(--border-color);
   transform: rotate(45deg);
 }
+
 .quality-menu-title {
   font-size: 11px;
   color: var(--text-muted);
@@ -1001,6 +1189,7 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--border-color);
   margin-bottom: 4px;
 }
+
 .quality-option {
   display: flex;
   align-items: center;
@@ -1009,37 +1198,44 @@ onUnmounted(() => {
   font-size: 13px;
   color: var(--text-secondary);
   cursor: pointer;
-  border-radius: 6px;
+  border-radius: 8px;
   white-space: nowrap;
   transition: all 0.2s;
 }
+
 .quality-check {
   display: inline-block;
   width: 14px;
   text-align: center;
   font-weight: 700;
 }
-.quality-option:hover { background: rgba(236, 65, 65, 0.15); color: var(--text-primary); }
-.quality-option.active { background: var(--accent); color: #fff; font-weight: 600; }
 
-.progress-area { width: 100%; cursor: pointer; }
-.time { font-size: 11px; color: var(--text-muted); min-width: 35px; text-align: center; font-variant-numeric: tabular-nums; }
+.quality-option:hover {
+  background: var(--accent-softer);
+  color: var(--text-primary);
+}
 
-.player-right { width: 200px; flex-shrink: 0; display: flex; align-items: center; gap: 12px; justify-content: flex-end; }
+.quality-option.active {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
 
 .volume-wrap { position: relative; }
+
 .volume-popup {
   position: absolute;
   bottom: 44px;
   left: 50%;
   transform: translateX(-50%);
-  background: var(--bg-secondary); /* 悬浮面板：跟随主题底色，避免浅色主题下突兀的黑色块 */
+  background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 12px;
+  border-radius: 14px;
   padding: 16px 10px;
   z-index: 100;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+  box-shadow: var(--shadow-lg);
 }
+
 .volume-popup::after {
   content: '';
   position: absolute;
@@ -1048,33 +1244,62 @@ onUnmounted(() => {
   transform: translateX(-50%) rotate(45deg);
   width: 10px;
   height: 10px;
-  background: var(--bg-secondary); /* 悬浮面板：跟随主题底色，避免浅色主题下突兀的黑色块 */
+  background: var(--bg-secondary);
   border-right: 1px solid var(--border-color);
   border-bottom: 1px solid var(--border-color);
 }
-.volume-popup-track { width: 6px; height: 100px; background: rgba(255,255,255,0.15); border-radius: 3px; position: relative; cursor: pointer; }
-.volume-popup-fill { width: 100%; background: white; border-radius: 3px; position: absolute; bottom: 0; }
-.volume-popup-thumb { position: absolute; left: 50%; width: 14px; height: 14px; background: white; border-radius: 50%; transform: translate(-50%, 50%); box-shadow: 0 1px 4px rgba(0,0,0,0.4); pointer-events: none; }
 
+.volume-popup-track {
+  width: 6px;
+  height: 100px;
+  background: var(--border-color);
+  border-radius: 3px;
+  position: relative;
+  cursor: pointer;
+}
+
+.volume-popup-fill {
+  width: 100%;
+  background: var(--accent);
+  border-radius: 3px;
+  position: absolute;
+  bottom: 0;
+}
+
+.volume-popup-thumb {
+  position: absolute;
+  left: 50%;
+  width: 14px;
+  height: 14px;
+  background: #fff;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  transform: translate(-50%, 50%);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+  pointer-events: none;
+}
+
+/* ===== 歌词小面板 ===== */
 .lyrics-panel {
   position: absolute;
   bottom: 100%;
   left: 50%;
   transform: translateX(-50%);
   width: 90%;
-  max-width: 600px;
-  max-height: 300px;
+  max-width: 620px;
+  max-height: 320px;
   overflow: hidden;
-  background: var(--bg-secondary); /* 歌词面板：跟随主题底色 */
+  background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   border-bottom: none;
-  border-radius: 12px 12px 0 0;
+  border-radius: 18px 18px 0 0;
   padding: 20px;
+  box-shadow: 0 -16px 40px rgba(20, 20, 35, 0.12);
 }
 
 .lyrics-content {
   height: 100%;
-  max-height: 260px;
+  max-height: 280px;
   overflow-y: auto;
   scroll-behavior: smooth;
 }
@@ -1089,10 +1314,12 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
+.lyric-line:hover { color: var(--text-secondary); }
+
 .lyric-line.active {
-  color: var(--accent-light);
+  color: var(--accent);
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .lyrics-content::-webkit-scrollbar { width: 4px; }
@@ -1109,19 +1336,20 @@ onUnmounted(() => {
   top: -48px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(239, 68, 68, 0.92);
+  background: rgba(239, 68, 68, 0.94);
   color: white;
   padding: 10px 20px;
-  border-radius: 8px;
+  border-radius: 10px;
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
   z-index: 300;
   pointer-events: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
 }
 
 /* 拿不到真实音频时的提示样式 */
-.failed-toast { background: rgba(249, 115, 22, 0.92); }
+.failed-toast { background: rgba(249, 115, 22, 0.94); }
 
 /* 频谱覆盖层：置于播放条上方 */
 .spectrum-overlay {
@@ -1134,10 +1362,9 @@ onUnmounted(() => {
   z-index: -1;
   transition: height 0.3s ease;
 }
+
 /* 波形样式：水平展开 */
-.spectrum-overlay.style-waveform {
-  height: 120px;
-}
+.spectrum-overlay.style-waveform { height: 120px; }
 /* 环形样式：居中圆形 */
 .spectrum-overlay.style-circle {
   height: 320px;
@@ -1147,70 +1374,161 @@ onUnmounted(() => {
   width: 320px;
 }
 
-@media (max-width: 767px) {
-  /* 手机端取消频谱设置：隐藏开关/颜色按钮（与样式按钮一起）与整块频谱覆盖层，
-     仅保留封面上的迷你频谱，保持播放条简洁 */
-  .spectrum-btn, .style-btn, .color-btn {
-    display: none;
-  }
-  .spectrum-overlay {
-    display: none;
-  }
+/* ===== 平板：两侧信息收窄，避免控制区拥挤 ===== */
+@media (max-width: 1023px) {
+  .player-left { width: 240px; }
+  .player-right { width: 190px; }
+  .player-inner { padding: 0 24px; gap: 16px; }
+  .progress-area { padding: 0 24px; }
+  .song-info .text .title,
+  .song-info .text .artist { max-width: 140px; }
 }
-.fade-enter-active, .fade-leave-active { transition: opacity 0.3s; }
-.fade-enter-from, .fade-leave-to { opacity: 0; }
 
-/* 手机端（≤767px）：播放条改双行布局——第一行歌曲信息+收藏，第二行控制按钮。
-   播放进度条位于播放条顶部，全宽横条 */
+/* ===== 手机端：悬浮迷你播放卡，贴在 TabBar 上方 ===== */
 @media (max-width: 767px) {
-  .player-inner {
-    flex-wrap: wrap;
-    align-content: center;
-    gap: 2px 0;
+  .player-bar {
+    left: 10px;
+    right: 10px;
+    bottom: calc(var(--tabbar-height) + 10px);
+    height: var(--player-height);
+    border: 1px solid var(--border-color);
+    border-radius: 18px;
+    background: color-mix(in srgb, var(--bg-secondary) 94%, transparent);
+    box-shadow: 0 14px 34px rgba(20, 20, 35, 0.2);
+    /* 不能裁切：播放列表浮层从播放条上方展开，overflow:hidden 会让它完全不可见 */
+    overflow: visible;
+  }
+
+  /* 进度线贴卡片底部，更接近网易云 App 的迷你播放器 */
+  .progress-area {
+    top: auto;
+    bottom: 0;
+    height: 16px;
+    padding: 0;
+    gap: 0;
+  }
+
+  .progress-area .time {
+    display: none;
+  }
+
+  .progress-bar {
+    height: 16px;
     padding: 0 12px;
   }
 
-  /* 第一行：歌曲信息占满整行 */
+  .progress-track,
+  .progress-bar:hover .progress-track {
+    height: 2px;
+    border-radius: 2px;
+  }
+
+  .progress-fill,
+  .progress-bar:hover .progress-fill {
+    height: 2px;
+  }
+
+  .progress-thumb {
+    display: none;
+  }
+
+  .progress-area.dragging .progress-track,
+  .progress-area.dragging .progress-fill {
+    height: 3px;
+  }
+
+  .player-inner {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px 6px;
+  }
+
+  /* 第一行信息占满剩余宽度 */
   .player-left {
-    width: 100%;
+    width: auto;
+    flex: 1;
+    min-width: 0;
   }
 
-  /* 第二行：控制按钮占满整行 */
+  .song-info {
+    gap: 10px;
+  }
+
+  .cover-wrap,
+  .song-info .cover {
+    width: 42px;
+    height: 42px;
+    border-radius: 10px;
+  }
+
+  .song-info .text {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .song-info .text .title {
+    max-width: none;
+    font-size: 13.5px;
+    font-weight: 700;
+  }
+
+  .song-info .text .artist {
+    max-width: none;
+    font-size: 11px;
+    margin-top: 2px;
+  }
+
+  /* 手机端收藏按钮放到播放条太挤，隐藏（歌词页仍可收藏） */
+  .fav-btn {
+    display: none;
+  }
+
+  /* 控制区只保留「上一首隐藏 / 播放 / 下一首 / 播放列表」 */
   .player-center {
-    width: 100%;
-    gap: 2px;
+    width: auto;
+    flex: 0 0 auto;
+    gap: 0;
   }
 
-  /* 手机上隐藏右侧不常用控件（音质、歌词面板、桌面歌词、下载、静音、音量），
-     避免内容溢出；播放列表按钮在控制区仍可用 */
+  .controls {
+    gap: 2px;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+  }
+
+  .mode-btn,
+  .prev-btn,
+  .spectrum-btn,
+  .style-btn,
+  .color-btn {
+    display: none;
+  }
+
+  .ctrl-btn {
+    width: 30px;
+    height: 30px;
+    font-size: 15px;
+  }
+
+  .play-btn {
+    width: 38px;
+    height: 38px;
+    font-size: 15px;
+  }
+
+  /* 手机上隐藏右侧不常用控件（音质、歌词面板、桌面歌词、下载、静音、音量） */
   .player-right {
     display: none;
   }
 
-  .controls {
-    gap: 8px;
-    flex-wrap: wrap;
-    justify-content: center;
-  }
-
-  .ctrl-btn {
-    width: 28px;
-    height: 28px;
-    font-size: 14px;
-  }
-
-  .play-btn {
-    width: 34px;
-    height: 34px;
-  }
-
-  /* 手机端不显示频谱样式切换按钮（频谱设置整体见上方的 spectrum-btn/style-btn/color-btn 隐藏规则） */
-  .style-btn {
+  /* 手机端取消频谱设置与频谱覆盖层，仅保留封面上的迷你频谱 */
+  .spectrum-overlay {
     display: none;
   }
 
-  .progress-area {
-    padding: 0 12px;
+  .lyrics-panel {
+    border-radius: 16px 16px 0 0;
   }
 }
 </style>

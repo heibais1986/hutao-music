@@ -1,47 +1,78 @@
 <template>
   <div class="search-page">
-    <h1 class="section-title">搜索</h1>
+    <header class="search-hero">
+      <div class="search-hero-copy">
+        <span class="eyebrow">SEARCH</span>
+        <h1 class="page-title">寻找你想听的</h1>
+        <p class="page-desc">跨平台搜索歌曲与歌手，一键试听</p>
 
-    <div class="search-box">
-      <input v-model="keyword" type="text" placeholder="输入歌曲或歌手名称..." class="search-input" @input="onInput" @keydown.enter="doSearch" />
-      <button class="search-submit" @click="doSearch">&#x1F50D;</button>
-    </div>
+        <div class="search-box">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <circle cx="11" cy="11" r="7" />
+            <line x1="16.5" y1="16.5" x2="21" y2="21" />
+          </svg>
+          <input v-model="keyword" type="text" placeholder="搜索歌曲、歌手..." class="search-input" @input="onInput" @keydown.enter="doSearch" />
+          <button class="search-submit" @click="doSearch">搜索</button>
+        </div>
 
-    <div class="platform-filters">
-      <span class="filter-label">平台：</span>
-      <span v-for="p in allPlatforms" :key="p"
-        class="platform-filter"
-        :class="{ active: selectedPlatform === p && !useThirdParty }"
-        :style="{ '--pf-color': platformColors[p] || '#ec4141' }"
-        @click="selectPlatform(p)">{{ p }}</span>
-      <span class="filter-divider">|</span>
-      <span class="platform-filter hutao-search"
-        :class="{ active: useThirdParty }"
-        @click="toggleThirdParty">&#x1F335; 胡桃搜</span>
-    </div>
+        <div class="platform-filters">
+          <span class="filter-label">平台</span>
+          <span v-for="p in allPlatforms" :key="p"
+            class="platform-filter"
+            :class="{ active: selectedPlatform === p && !useThirdParty }"
+            :style="{ '--pf-color': platformColors[p] || '#ec4141' }"
+            @click="selectPlatform(p)"><i class="pf-dot"></i>{{ p }}</span>
+          <span class="filter-divider"></span>
+          <span class="platform-filter hutao-search"
+            :class="{ active: useThirdParty }"
+            @click="toggleThirdParty">&#x1F335; 胡桃搜</span>
+        </div>
 
-    <div v-if="selectedPlatform === 'B站'" class="scope-filters">
-      <span class="filter-label">范围：</span>
-      <span class="platform-filter" :class="{ active: selectedScope === 'music' }" @click="selectScope('music')">音乐分区</span>
-      <span class="platform-filter" :class="{ active: selectedScope === 'all' }" @click="selectScope('all')">全站</span>
-    </div>
+        <div v-if="selectedPlatform === 'B站'" class="scope-filters">
+          <span class="filter-label">范围</span>
+          <span class="platform-filter" :class="{ active: selectedScope === 'music' }" @click="selectScope('music')">音乐分区</span>
+          <span class="platform-filter" :class="{ active: selectedScope === 'all' }" @click="selectScope('all')">全站</span>
+        </div>
+      </div>
+    </header>
 
     <div class="search-content">
       <div v-if="!keyword && searchHistory.length" class="section">
-        <h3 class="section-title" style="font-size:18px;">搜索历史</h3>
+        <div class="result-head">
+          <h3 class="result-title">搜索历史</h3>
+          <button class="clear-history" @click="clearHistory">清空</button>
+        </div>
         <div class="history-tags">
-          <span v-for="kw in searchHistory" :key="kw" class="history-tag" @click="clickHistory(kw)">{{ kw }}</span>
-          <button class="clear-history" @click="clearHistory">清除</button>
+          <span v-for="kw in searchHistory" :key="kw" class="history-tag" @click="clickHistory(kw)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <polyline points="12 7 12 12 15.5 14" />
+            </svg>
+            {{ kw }}
+          </span>
         </div>
       </div>
 
       <div v-if="!keyword && !searchHistory.length" class="section">
-        <p class="no-result">输入关键词开始搜索</p>
+        <div class="start-state">
+          <div class="start-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <circle cx="11" cy="11" r="7" />
+              <line x1="16.5" y1="16.5" x2="21" y2="21" />
+            </svg>
+          </div>
+          <div class="start-title">输入关键词开始搜索</div>
+          <div class="start-desc">支持歌曲名、歌手名，一次搜索多个平台</div>
+          <div class="quick-searches">
+            <span class="quick-label">试试搜索</span>
+            <span v-for="kw in quickKeywords" :key="kw" class="history-tag" @click="clickHistory(kw)">{{ kw }}</span>
+          </div>
+        </div>
       </div>
 
       <div v-if="keyword" class="section">
-        <div v-if="filteredSongs.length" class="song-toolbar">
-          <h3 class="section-title" style="font-size:18px;margin:0;">歌曲结果 ({{ filteredSongs.length }})</h3>
+        <div class="result-head">
+          <h3 class="result-title">歌曲结果 <span>{{ loading ? '…' : filteredSongs.length }}</span></h3>
           <button v-if="filteredSongs.length" class="play-all-btn" :class="{ playing: playingAll }" @click="playAllFx">&#x25B6; 播放全部</button>
         </div>
         <HutaoLoading v-if="loading" text="胡桃正在全力搜索中" />
@@ -54,8 +85,11 @@
         </button>
       </div>
 
-      <div v-if="keyword" class="section">
-        <h3 class="section-title" style="font-size:18px;">歌手结果 ({{ artistResults.length }})</h3>
+      <!-- 歌手结果是第二批数据，加载中先不渲染，避免和「正在搜索」提示同时出现「未找到歌手」 -->
+      <div v-if="keyword && !loading" class="section">
+        <div class="result-head">
+          <h3 class="result-title">歌手结果 <span>{{ artistResults.length }}</span></h3>
+        </div>
         <div v-if="artistResults.length" class="artist-result-grid">
           <!-- 跳转歌手详情时把歌手名放进 query，供 B站/抖音/咪咕等平台按名字搜索其歌曲 -->
           <div v-for="artist in artistResults" :key="artist.id" class="artist-result-item" @click="router.push({ path: `/artist/${artist.id}`, query: { name: artist.name } })">
@@ -72,6 +106,7 @@
                 <template v-else>{{ artist.region }} &middot; {{ artist.genre }}</template>
               </div>
             </div>
+            <span class="artist-arrow">&rarr;</span>
           </div>
         </div>
         <p v-else class="no-result">未找到相关歌手</p>
@@ -118,6 +153,8 @@ const loadingMore = ref(false)
 const loading = ref(false) // 搜索请求进行中，展示胡桃加载动画
 const playingAll = ref(false)
 const allPlatforms = platforms.filter(p => p !== '抖音')
+// 空状态的热门搜索词：首次使用没有历史时也能一键体验，避免页面过于空旷
+const quickKeywords = ['周杰伦', '林俊杰', '邓紫棋', '薛之谦', '毛不易', '五月天']
 let debounceTimer = null
 
 const filteredSongs = computed(() => {
@@ -259,84 +296,179 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.search-page {
+  padding-bottom: 8px;
+}
+
+/* ===== 顶部搜索区：渐变面板 + 悬浮搜索框 ===== */
+.search-hero {
+  position: relative;
+  padding: 30px 32px 22px;
+  margin-bottom: 26px;
+  border-radius: 24px;
+  border: 1px solid var(--border-color);
+  background: linear-gradient(115deg, var(--bg-card) 0%, var(--bg-card) 50%, var(--accent-softer) 100%);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.search-hero::after {
+  content: '';
+  position: absolute;
+  right: -70px;
+  top: -130px;
+  width: 320px;
+  height: 320px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--accent-soft), transparent 66%);
+  pointer-events: none;
+}
+
+.search-hero-copy {
+  position: relative;
+  z-index: 1;
+}
+
+.page-title {
+  font-size: 34px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+}
+
+.page-desc {
+  font-size: 14px;
+  color: var(--text-secondary);
+  margin-top: 7px;
+}
+
+/* 搜索框：白底胶囊，聚焦时红色描边光晕 */
 .search-box {
   display: flex;
   align-items: center;
-  max-width: 600px;
-  margin-bottom: 16px;
-  background: var(--bg-card);
-  border-radius: 24px;
+  gap: 10px;
+  max-width: 700px;
+  height: 52px;
+  margin-top: 20px;
+  padding: 0 6px 0 18px;
+  background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  padding: 0 4px 0 20px;
-  transition: border-color 0.2s;
+  border-radius: 999px;
+  box-shadow: var(--shadow-sm);
+  transition: border-color 0.2s, box-shadow 0.2s;
 }
 
-.search-box:focus-within { border-color: var(--accent); }
+.search-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-softer);
+}
+
+.search-icon {
+  width: 19px;
+  height: 19px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
 
 .search-input {
   flex: 1;
-  height: 48px;
-  font-size: 16px;
+  width: 100%;
+  height: 100%;
+  font-size: 15px;
   color: var(--text-primary);
 }
 
-.search-input::placeholder { color: var(--text-muted); }
+/* 外层 .search-box 已用 :focus-within 显示红色边框与光晕，
+   输入框自身不再重复描边，避免出现「框中框」 */
+.search-input:focus-visible {
+  outline: none;
+}
+
+.search-input::placeholder {
+  color: var(--text-muted);
+}
 
 .search-submit {
-  width: 40px;
   height: 40px;
-  border-radius: 50%;
-  font-size: 16px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-secondary);
-  transition: all 0.2s;
+  padding: 0 22px;
+  border-radius: 999px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--gradient-accent);
+  box-shadow: 0 6px 16px rgba(236, 65, 65, 0.26);
+  transition: opacity 0.2s, transform 0.2s;
+  flex-shrink: 0;
 }
 
-.search-submit:hover { background: var(--bg-hover); color: var(--accent-light); }
+.search-submit:hover { opacity: 0.9; }
+.search-submit:active { transform: scale(0.96); }
 
-.platform-filters {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 24px;
-  flex-wrap: wrap;
-}
-
+/* ===== 平台筛选 ===== */
+.platform-filters,
 .scope-filters {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: -12px 0 24px;
   flex-wrap: wrap;
 }
 
+.platform-filters {
+  margin-top: 16px;
+}
+
+.scope-filters {
+  margin-top: 8px;
+}
+
 .filter-label {
-  font-size: 13px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
   color: var(--text-muted);
   flex-shrink: 0;
 }
 
 .platform-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   padding: 5px 12px;
-  border-radius: 14px;
-  background: var(--bg-card);
-  color: var(--text-muted);
-  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--bg-soft);
+  color: var(--text-secondary);
+  border: 1px solid transparent;
   cursor: pointer;
   transition: all 0.2s;
   user-select: none;
 }
 
-.filter-divider {
-  color: var(--text-muted);
-  margin: 0 4px;
-  opacity: 0.4;
+.pf-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pf-color);
 }
 
-.platform-filter:hover { border-color: var(--pf-color); color: var(--pf-color); }
+.platform-filter:hover {
+  color: var(--pf-color);
+  background: color-mix(in srgb, var(--pf-color) 8%, var(--bg-card));
+}
+
+.platform-filter.active {
+  background: color-mix(in srgb, var(--pf-color) 12%, var(--bg-card));
+  border-color: color-mix(in srgb, var(--pf-color) 40%, transparent);
+  color: var(--pf-color);
+  font-weight: 700;
+}
+
+.filter-divider {
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--border-color);
+}
 
 .hutao-search {
   --pf-color: #10b981;
@@ -348,50 +480,166 @@ onMounted(() => {
   border-color: transparent;
 }
 
-.platform-filter.active {
-  background: color-mix(in srgb, var(--pf-color) 20%, transparent);
-  border-color: var(--pf-color);
-  color: var(--pf-color);
-  font-weight: 600;
+/* ===== 内容区 ===== */
+.search-content {
+  position: relative;
 }
 
-.section { margin-bottom: 32px; }
+.section {
+  margin-bottom: 30px;
+}
 
-.history-tags {
+.result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.result-title {
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.result-title span {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.clear-history {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 5px 10px;
+  border-radius: 999px;
+  transition: color 0.2s, background 0.2s;
+}
+
+.clear-history:hover {
+  color: var(--accent);
+  background: var(--accent-softer);
+}
+
+.history-tags,
+.quick-searches {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
 }
 
 .history-tag {
-  padding: 8px 16px;
-  border-radius: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 15px;
+  border-radius: 999px;
   font-size: 13px;
-  background: var(--bg-card);
   color: var(--text-secondary);
   cursor: pointer;
-  transition: all 0.2s;
+  background: var(--bg-card);
   border: 1px solid var(--border-color);
+  transition: all 0.2s;
+}
+
+.history-tag svg {
+  width: 14px;
+  height: 14px;
+  opacity: 0.6;
 }
 
 .history-tag:hover {
-  color: var(--accent-light);
-  border-color: var(--accent);
+  color: var(--accent);
+  border-color: var(--accent-soft);
+  background: var(--accent-softer);
 }
 
-.clear-history {
-  padding: 8px 16px;
+/* 空状态 */
+.start-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 56px 24px;
+  text-align: center;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+
+.start-icon {
+  width: 74px;
+  height: 74px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 18px;
+  color: var(--accent);
+  background: radial-gradient(circle at 30% 20%, var(--accent-soft), var(--accent-softer));
+}
+
+.start-icon svg {
+  width: 32px;
+  height: 32px;
+}
+
+.start-title {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.start-desc {
   font-size: 13px;
   color: var(--text-muted);
-  transition: color 0.2s;
+  margin-top: 8px;
 }
 
-.clear-history:hover { color: #ef4444; }
+.quick-searches {
+  justify-content: center;
+  margin-top: 22px;
+}
+
+.quick-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
 
 .result-list {
   background: var(--bg-card);
-  border-radius: var(--radius);
-  overflow: hidden;
+  border: 1px solid var(--border-color);
+  border-radius: 16px;
+  padding: 6px;
+  box-shadow: var(--shadow-sm);
+}
+
+.play-all-btn {
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--gradient-accent);
+  padding: 7px 15px;
+  border-radius: 999px;
+  box-shadow: 0 6px 16px rgba(236, 65, 65, 0.24);
+  transition: opacity 0.2s, transform 0.2s;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.play-all-btn:hover { opacity: 0.88; }
+.play-all-btn:active { transform: scale(0.94); }
+.play-all-btn.playing { animation: playall-pop 0.3s ease; }
+
+@keyframes playall-pop {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.08); }
+  100% { transform: scale(1); }
 }
 
 .no-result {
@@ -404,51 +652,31 @@ onMounted(() => {
   display: block;
   margin: 16px auto 0;
   padding: 8px 28px;
-  border-radius: 18px;
+  border-radius: 999px;
   font-size: 13px;
-  background: var(--bg-card);
+  font-weight: 600;
+  background: var(--bg-soft);
   border: 1px solid var(--border-color);
   color: var(--text-secondary);
   cursor: pointer;
   transition: all 0.2s;
 }
 
-.load-more:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-light); }
-
-.load-more:disabled { opacity: 0.5; cursor: default; }
-
-.song-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
+.load-more:hover:not(:disabled) {
+  border-color: var(--accent-soft);
+  color: var(--accent);
+  background: var(--accent-softer);
 }
 
-.play-all-btn {
-  font-size: 12px;
-  font-weight: 500;
-  color: #fff;
-  background: var(--accent-light);
-  padding: 6px 12px;
-  border-radius: 999px;
-  transition: opacity 0.2s, transform 0.2s;
+.load-more:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
-.play-all-btn:hover { opacity: 0.85; }
-
-.play-all-btn:active { transform: scale(0.9); }
-.play-all-btn.playing { animation: playall-pop 0.3s ease; }
-
-@keyframes playall-pop {
-  0% { transform: scale(1); }
-  40% { transform: scale(1.08); }
-  100% { transform: scale(1); }
-}
-
+/* ===== 歌手结果卡片 ===== */
 .artist-result-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
   gap: 12px;
 }
 
@@ -456,14 +684,20 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 12px;
+  padding: 14px;
   background: var(--bg-card);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  border-radius: 16px;
   cursor: pointer;
-  transition: background 0.2s;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.22s var(--ease), box-shadow 0.22s, border-color 0.2s;
 }
 
-.artist-result-item:hover { background: var(--bg-hover); }
+.artist-result-item:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow);
+  border-color: var(--border-strong);
+}
 
 .artist-avatar {
   width: 56px;
@@ -471,19 +705,174 @@ onMounted(() => {
   border-radius: 50%;
   object-fit: cover;
   flex-shrink: 0;
+  background: var(--bg-hover);
+  box-shadow: 0 4px 12px rgba(20, 20, 35, 0.14);
 }
 
-.artist-info { flex: 1; min-width: 0; }
+.artist-info {
+  flex: 1;
+  min-width: 0;
+}
 
 .artist-name {
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .artist-meta {
   font-size: 12px;
   color: var(--text-muted);
   margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.artist-arrow {
+  color: var(--text-muted);
+  font-size: 16px;
+  flex-shrink: 0;
+  transition: transform 0.2s, color 0.2s;
+}
+
+.artist-result-item:hover .artist-arrow {
+  transform: translateX(3px);
+  color: var(--accent);
+}
+
+/* ===== 手机端 ===== */
+@media (max-width: 767px) {
+  .search-hero {
+    padding: 22px 18px 16px;
+    margin-bottom: 18px;
+    border-radius: 20px;
+  }
+
+  .page-title {
+    font-size: 27px;
+  }
+
+  .page-desc {
+    font-size: 13px;
+  }
+
+  .search-box {
+    height: 46px;
+    margin-top: 16px;
+    padding: 0 4px 0 14px;
+  }
+
+  .search-input {
+    font-size: 14px;
+  }
+
+  .search-submit {
+    height: 36px;
+    padding: 0 17px;
+    font-size: 13px;
+  }
+
+  .platform-filters {
+    gap: 6px;
+    margin-top: 13px;
+    /* 手机上将平台筛选改为单行横向滑动，避免换行后「胡桃搜」独占一行 */
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin-right: -18px;
+    padding-right: 18px;
+  }
+
+  .platform-filters::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* 胶囊禁止压缩，保证横向滑动时完整可读 */
+  .platform-filter {
+    padding: 4px 10px;
+    font-size: 11.5px;
+    flex-shrink: 0;
+  }
+
+  .filter-label {
+    font-size: 10px;
+  }
+
+  .filter-divider {
+    display: none;
+  }
+
+  .hutao-search {
+    margin-left: 0;
+  }
+
+  .result-title {
+    font-size: 16px;
+  }
+
+  .start-state {
+    padding: 40px 18px;
+  }
+
+  .start-icon {
+    width: 62px;
+    height: 62px;
+  }
+
+  .start-title {
+    font-size: 15px;
+  }
+
+  .quick-searches {
+    gap: 6px;
+  }
+
+  .history-tag {
+    padding: 7px 13px;
+    font-size: 12px;
+  }
+
+  .result-list {
+    padding: 4px;
+    border-radius: 14px;
+  }
+
+  .artist-result-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .artist-result-item {
+    padding: 11px;
+    gap: 10px;
+    border-radius: 14px;
+  }
+
+  .artist-avatar {
+    width: 46px;
+    height: 46px;
+  }
+
+  .artist-name {
+    font-size: 13.5px;
+  }
+
+  .artist-meta {
+    font-size: 11px;
+  }
+
+  .artist-arrow {
+    display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .artist-result-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

@@ -1,63 +1,92 @@
 <template>
   <div class="charts">
-    <h1 class="section-title">排行榜</h1>
-    <p class="section-subtitle">汇聚五大平台热门歌曲，每日更新</p>
+    <header class="page-head">
+      <div class="page-head-copy">
+        <span class="eyebrow">TOP CHARTS</span>
+        <h1 class="page-title">排行榜</h1>
+        <p class="page-desc">汇聚七大平台热门歌曲，每日更新</p>
+      </div>
+      <div class="page-head-art" aria-hidden="true">&#x266B;</div>
+    </header>
 
     <div class="platform-tabs">
-      <button v-for="p in platforms" :key="p" class="platform-tab" :class="{ active: activePlatform === p }" :style="activePlatform === p ? { color: platformColors[p], borderColor: platformColors[p] } : {}" @click="switchPlatform(p)">{{ p }}</button>
+      <button
+        v-for="p in platforms"
+        :key="p"
+        class="platform-tab"
+        :class="{ active: activePlatform === p }"
+        :style="{ '--pf-color': platformColors[p] }"
+        @click="switchPlatform(p)"
+      >
+        <span class="platform-dot"></span>
+        {{ p }}
+      </button>
     </div>
 
-    <div v-if="sublists.length > 1" class="sublist-tabs">
-      <button v-for="(list, i) in sublists" :key="i" class="sublist-tab" :class="{ active: activeSubList === i }" @click="activeSubList = i">{{ list.name }}</button>
-    </div>
-
-    <div v-if="currentSongs.length" class="vip-filter">
-      <button class="vip-filter-btn" :class="{ active: vipFilter === 'all' }" @click="vipFilter = 'all'">全部 ({{ currentSongs.length }})</button>
-      <button v-if="vipCount" class="vip-filter-btn" :class="{ active: vipFilter === 'free' }" @click="vipFilter = 'free'">免费 ({{ freeCount }})</button>
-      <button v-if="vipCount" class="vip-filter-btn" :class="{ active: vipFilter === 'vip' }" @click="vipFilter = 'vip'">VIP ({{ vipCount }})</button>
+    <div class="filter-panel">
+      <div v-if="sublists.length > 1" class="filter-row">
+        <span class="filter-label">榜单</span>
+        <div class="sublist-tabs">
+          <button v-for="(list, i) in sublists" :key="i" class="sublist-tab" :class="{ active: activeSubList === i }" @click="activeSubList = i">{{ list.name }}</button>
+        </div>
+      </div>
+      <div v-if="currentSongs.length" class="filter-row">
+        <span class="filter-label">筛选</span>
+        <div class="vip-filter">
+          <button class="vip-filter-btn" :class="{ active: vipFilter === 'all' }" @click="vipFilter = 'all'">全部 <span>{{ currentSongs.length }}</span></button>
+          <button v-if="vipCount" class="vip-filter-btn" :class="{ active: vipFilter === 'free' }" @click="vipFilter = 'free'">免费 <span>{{ freeCount }}</span></button>
+          <button v-if="vipCount" class="vip-filter-btn" :class="{ active: vipFilter === 'vip' }" @click="vipFilter = 'vip'">VIP <span>{{ vipCount }}</span></button>
+        </div>
+      </div>
     </div>
 
     <HutaoLoading v-if="loading" text="胡桃正在全力加载中" />
     <div v-if="!loading && !currentSongs.length" class="no-result">暂无榜单数据</div>
 
-    <div v-if="currentSongs.length" class="chart-toolbar">
-      <span class="chart-toolbar-info">共 {{ filteredSongs.length }} 首</span>
-      <button class="play-all-btn" :class="{ playing: playingAll }" @click="playAllFx(filteredSongs)">&#x25B6; 播放全部</button>
-    </div>
+    <section v-if="currentSongs.length" class="chart-panel">
+      <div class="chart-toolbar">
+        <div class="chart-toolbar-title">
+          <span class="toolbar-name">{{ currentSubList?.name || '热门歌曲' }}</span>
+          <span class="toolbar-count">共 {{ filteredSongs.length }} 首</span>
+        </div>
+        <button class="play-all-btn" :class="{ playing: playingAll }" @click="playAllFx(filteredSongs)">&#x25B6; 播放全部</button>
+      </div>
 
-    <div v-if="filteredSongs.length" class="chart-header-row">
-      <span class="col-rank">#</span>
-      <span class="col-cover"></span>
-      <span class="col-title">歌曲</span>
-      <span class="col-artist">歌手</span>
-      <span class="col-duration">时长</span>
-      <span class="col-action">操作</span>
-    </div>
+      <div v-if="filteredSongs.length" class="chart-header-row">
+        <span class="col-rank">#</span>
+        <span class="col-cover"></span>
+        <span class="col-title">歌曲</span>
+        <span class="col-artist">歌手</span>
+        <span class="col-duration">时长</span>
+        <span class="col-action">操作</span>
+      </div>
 
-    <div v-if="filteredSongs.length" class="chart-list">
-      <div v-for="(song, idx) in filteredSongs" :key="song.id" class="chart-row" @dblclick="store.playSong(song)">
-        <span class="col-rank">
-          <span class="rank-badge" :class="{ gold: idx === 0, silver: idx === 1, bronze: idx === 2 }">{{ idx + 1 }}</span>
-        </span>
-        <span class="col-cover">
-          <img :src="song.cover" :alt="song.title" class="row-cover" @error="e => e.target.style.display = 'none'" />
-        </span>
+      <div v-if="filteredSongs.length" class="chart-list">
+        <div v-for="(song, idx) in filteredSongs" :key="song.id" class="chart-row" @dblclick="store.playSong(song)">
+          <span class="col-rank">
+            <span class="rank-badge" :class="{ gold: idx === 0, silver: idx === 1, bronze: idx === 2 }">{{ idx + 1 }}</span>
+          </span>
+          <span class="col-cover" @click.stop="store.playSong(song)">
+            <img :src="song.cover" :alt="song.title" class="row-cover" loading="lazy" @error="e => e.target.style.display = 'none'" />
+            <span class="cover-play">&#x25B6;</span>
+          </span>
           <span class="col-title">
             <span class="row-title">{{ song.title }}</span>
             <span v-if="song.vip" class="chart-vip">VIP</span>
           </span>
-        <span class="col-artist">{{ song.artist }}</span>
-        <span class="col-duration">{{ song.duration }}</span>
-        <span class="col-action">
-          <button class="action-btn play-btn" @click="store.playSong(song)" title="播放">&#x25B6;</button>
-          <button class="action-btn add-btn" @click="store.addToPlaylist(song)" title="添加到播放列表">&#x2795;</button>
-          <button class="action-btn fav-btn" :class="favClass(song.id)" @click="toggleFav(song)" title="收藏"><span class="fav-heart">&#x2665;</span></button>
-        </span>
+          <span class="col-artist">{{ song.artist }}</span>
+          <span class="col-duration">{{ song.duration }}</span>
+          <span class="col-action">
+            <button class="action-btn play-btn" @click="store.playSong(song)" title="播放">&#x25B6;</button>
+            <button class="action-btn add-btn" @click="store.addToPlaylist(song)" title="添加到播放列表">&#x2795;</button>
+            <button class="action-btn fav-btn" :class="favClass(song.id)" @click="toggleFav(song)" title="收藏"><span class="fav-heart">&#x2665;</span></button>
+          </span>
+        </div>
+        <button v-if="chartHasMore" class="load-more" :disabled="loadingMore" @click="loadMore">
+          {{ loadingMore ? '加载中...' : '加载更多' }}
+        </button>
       </div>
-      <button v-if="chartHasMore" class="load-more" :disabled="loadingMore" @click="loadMore">
-        {{ loadingMore ? '加载中...' : '加载更多' }}
-      </button>
-    </div>
+    </section>
   </div>
 </template>
 
@@ -232,125 +261,234 @@ async function toggleFav(song) {
 </script>
 
 <style scoped>
+.charts {
+  padding-bottom: 8px;
+}
+
+/* ===== 页面头：浅色渐变面板 + 右侧大音符水印 ===== */
+.page-head {
+  position: relative;
+  padding: 28px 32px;
+  margin-bottom: 20px;
+  border-radius: 22px;
+  border: 1px solid var(--border-color);
+  background: linear-gradient(115deg, var(--bg-card) 0%, var(--bg-card) 52%, var(--accent-softer) 100%);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.page-head::before {
+  content: '';
+  position: absolute;
+  right: -90px;
+  top: -140px;
+  width: 330px;
+  height: 330px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--accent-soft), transparent 66%);
+  pointer-events: none;
+}
+
+.page-head-art {
+  position: absolute;
+  right: 30px;
+  bottom: -34px;
+  font-size: 150px;
+  line-height: 1;
+  color: var(--accent);
+  opacity: 0.07;
+  pointer-events: none;
+}
+
+.page-head-copy {
+  position: relative;
+}
+
+.page-title {
+  font-size: 36px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+}
+
+.page-desc {
+  font-size: 14px;
+  color: var(--text-secondary);
+  margin-top: 7px;
+}
+
+/* ===== 平台标签：横向滚动的胶囊，激活时用平台色描边 ===== */
 .platform-tabs {
   display: flex;
   gap: 8px;
-  margin-bottom: 16px;
-  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 2px 2px 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.platform-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .platform-tab {
-  padding: 10px 24px;
-  border-radius: 20px;
-  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 18px;
+  border-radius: 999px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--text-secondary);
   background: var(--bg-card);
   border: 1px solid var(--border-color);
-  transition: all 0.2s;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 0.2s, background 0.2s, border-color 0.2s, box-shadow 0.2s;
+}
+
+.platform-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pf-color);
+  flex-shrink: 0;
 }
 
 .platform-tab:hover {
   color: var(--text-primary);
-  border-color: var(--text-muted);
+  border-color: var(--border-strong);
 }
 
 .platform-tab.active {
-  background: transparent;
+  color: var(--pf-color);
+  border-color: color-mix(in srgb, var(--pf-color) 45%, transparent);
+  background: color-mix(in srgb, var(--pf-color) 10%, var(--bg-card));
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--pf-color) 18%, transparent);
 }
 
-.sublist-tabs {
+/* ===== 筛选面板 ===== */
+.filter-panel {
   display: flex;
-  gap: 6px;
-  margin-bottom: 20px;
-  flex-wrap: wrap;
-  padding-left: 4px;
-}
-
-.sublist-tab {
-  padding: 6px 16px;
-  border-radius: 14px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-muted);
-  background: transparent;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 16px;
+  margin-bottom: 18px;
+  background: var(--bg-card);
   border: 1px solid var(--border-color);
-  transition: all 0.2s;
+  border-radius: 16px;
+  box-shadow: var(--shadow-sm);
 }
 
-.sublist-tab:hover {
-  color: var(--text-secondary);
-  border-color: var(--text-muted);
-}
-
-.sublist-tab.active {
-  color: var(--accent-light);
-  border-color: var(--accent);
-  background: rgba(236, 65, 65, 0.08);
-}
-
-/* VIP 筛选标签 */
-.vip-filter {
-  display: flex;
-  gap: 6px;
-  margin-bottom: 16px;
-  padding-left: 4px;
-}
-
-.vip-filter-btn {
-  padding: 5px 14px;
-  border-radius: 12px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-muted);
-  background: transparent;
-  border: 1px solid var(--border-color);
-  transition: all 0.2s;
-}
-
-.vip-filter-btn:hover {
-  color: var(--text-secondary);
-  border-color: var(--text-muted);
-}
-
-.vip-filter-btn.active {
-  color: var(--accent-light);
-  border-color: var(--accent);
-  background: rgba(236, 65, 65, 0.08);
-}
-
-.chart-header-row, .chart-row {
+.filter-row {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 16px;
-  font-size: 13px;
+  flex-wrap: wrap;
 }
 
-/* 榜单工具条：歌曲数 + 播放全部按钮 */
+.filter-label {
+  width: 30px;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--text-muted);
+}
+
+.sublist-tabs,
+.vip-filter {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sublist-tab,
+.vip-filter-btn {
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-soft);
+  border: 1px solid transparent;
+  transition: color 0.2s, background 0.2s, border-color 0.2s;
+}
+
+.vip-filter-btn span {
+  font-size: 11px;
+  opacity: 0.6;
+  margin-left: 2px;
+}
+
+.sublist-tab:hover,
+.vip-filter-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.sublist-tab.active,
+.vip-filter-btn.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: rgba(236, 65, 65, 0.24);
+}
+
+/* ===== 榜单主体 ===== */
+.chart-panel {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 18px;
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
 .chart-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 16px 0 4px;
+  gap: 12px;
+  padding: 18px 20px 14px;
 }
 
-.chart-toolbar-info { font-size: 12px; color: var(--text-muted); }
+.chart-toolbar-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.toolbar-name {
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toolbar-count {
+  font-size: 12px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
 
 .play-all-btn {
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 600;
   color: #fff;
-  background: var(--accent-light);
-  padding: 6px 12px;
+  background: var(--gradient-accent);
+  padding: 7px 16px;
   border-radius: 999px;
+  box-shadow: 0 6px 16px rgba(236, 65, 65, 0.26);
   transition: opacity 0.2s, transform 0.2s;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
-.play-all-btn:hover { opacity: 0.85; }
-
-/* 点击播放全部时按钮回弹动画 */
-.play-all-btn:active { transform: scale(0.9); }
+.play-all-btn:hover { opacity: 0.88; }
+.play-all-btn:active { transform: scale(0.94); }
 .play-all-btn.playing { animation: playall-pop 0.3s ease; }
 
 @keyframes playall-pop {
@@ -359,68 +497,125 @@ async function toggleFav(song) {
   100% { transform: scale(1); }
 }
 
+.chart-header-row,
+.chart-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 20px;
+  font-size: 13px;
+}
+
 .chart-header-row {
   color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  background: var(--bg-soft);
+  border-top: 1px solid var(--border-color);
   border-bottom: 1px solid var(--border-color);
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
 }
 
 .chart-row {
-  border-radius: var(--radius-sm);
-  cursor: default;
   transition: background 0.2s;
 }
 
-.chart-row:hover { background: var(--bg-card); }
-
-.col-rank { width: 40px; text-align: center; flex-shrink: 0; }
-.col-cover { width: 44px; flex-shrink: 0; }
-.col-title { flex: 1; min-width: 0; }
-.col-artist { width: 140px; color: var(--text-secondary); flex-shrink: 0; }
-.col-duration { width: 60px; color: var(--text-muted); text-align: right; flex-shrink: 0; }
-.col-action { width: 120px; display: flex; gap: 4px; flex-shrink: 0; }
-
-.rank-badge {
-  display: inline-block;
-  width: 28px;
-  height: 28px;
-  line-height: 28px;
-  text-align: center;
-  border-radius: 50%;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text-muted);
-  background: var(--bg-card);
+.chart-row:hover {
+  background: var(--bg-hover);
 }
 
-.rank-badge.gold { color: #f59e0b; background: rgba(245, 158, 11, 0.1); }
-.rank-badge.silver { color: #94a3b8; background: rgba(148, 163, 184, 0.1); }
-.rank-badge.bronze { color: #d97706; background: rgba(217, 119, 6, 0.1); }
+.chart-row + .chart-row {
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 55%, transparent);
+}
 
-.row-cover {
-  width: 44px;
-  height: 44px;
-  border-radius: 6px;
+.col-rank { width: 40px; text-align: center; flex-shrink: 0; }
+.col-cover { position: relative; width: 48px; flex-shrink: 0; }
+.col-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; }
+.col-artist { width: 150px; color: var(--text-secondary); flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.col-duration { width: 58px; color: var(--text-muted); text-align: right; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.col-action { width: 108px; display: flex; gap: 2px; flex-shrink: 0; opacity: 0.35; transition: opacity 0.2s; }
+
+.chart-row:hover .col-action {
+  opacity: 1;
+}
+
+.rank-badge {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text-muted);
+  background: var(--bg-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.rank-badge.gold {
+  color: #fff;
+  background: linear-gradient(135deg, #ffc561, #e19a2a);
+  box-shadow: 0 4px 10px rgba(225, 154, 42, 0.32);
+}
+
+.rank-badge.silver {
+  color: #fff;
+  background: linear-gradient(135deg, #cdd7e6, #909db6);
+}
+
+.rank-badge.bronze {
+  color: #fff;
+  background: linear-gradient(135deg, #e5a67d, #bb7446);
+}
+
+.col-cover img.row-cover {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
   object-fit: cover;
+  background: var(--bg-hover);
+  box-shadow: 0 2px 8px rgba(20, 20, 35, 0.1);
+}
+
+/* 封面 hover 播放遮罩 */
+.cover-play {
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.46);
+  opacity: 0;
+  transition: opacity 0.2s;
+  cursor: pointer;
+}
+
+.chart-row:hover .cover-play {
+  opacity: 1;
 }
 
 .row-title {
-  font-size: 14px;
-  font-weight: 500;
+  font-size: 13.5px;
+  font-weight: 600;
   color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chart-vip {
   font-size: 10px;
   padding: 1px 5px;
-  border-radius: 4px;
-  background: linear-gradient(135deg, #ef4444, #dc2626);
-  color: white;
-  font-weight: 700;
-  margin-left: 6px;
-  letter-spacing: 0.5px;
+  border-radius: 5px;
+  background: linear-gradient(135deg, #f7b94a, #e09a2c);
+  color: #fff;
+  font-weight: 800;
+  flex-shrink: 0;
+  letter-spacing: 0.4px;
 }
 
 .action-btn {
@@ -430,42 +625,202 @@ async function toggleFav(song) {
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--text-muted);
   transition: all 0.2s;
 }
 
 .action-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
-
-.play-btn:hover { color: var(--accent-light); }
+.play-btn:hover { color: #fff; background: var(--accent); }
 .add-btn:hover { color: #10b981; }
 .fav-btn.favorited { color: #ef4444; }
 
-.no-result { padding: 40px; text-align: center; color: var(--text-muted); font-size: 15px; }
+.no-result {
+  padding: 48px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 14px;
+}
 
 .load-more {
   display: block;
-  margin: 16px auto 8px;
-  padding: 8px 24px;
+  margin: 14px auto 18px;
+  padding: 8px 26px;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-secondary);
-  background: var(--bg-card);
+  background: var(--bg-soft);
   border: 1px solid var(--border-color);
-  border-radius: 20px;
+  border-radius: 999px;
   transition: all 0.2s;
 }
-.load-more:hover:not(:disabled) { color: var(--text-primary); border-color: var(--text-muted); }
-.load-more:disabled { opacity: 0.5; cursor: default; }
 
-/* 手机端（≤767px）：隐藏歌手列节省空间，操作列收窄，按钮同步缩小免得溢出 */
+.load-more:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent-soft);
+  background: var(--accent-softer);
+}
+
+.load-more:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ===== 手机端 ===== */
 @media (max-width: 767px) {
-  .col-artist { display: none; }
-  .col-cover { width: 36px; }
-  .row-cover { width: 36px; height: 36px; }
-  .col-duration { width: 44px; }
-  .col-action { width: 92px; gap: 2px; }
-  .action-btn { width: 28px; height: 28px; font-size: 13px; }
-  .chart-header-row, .chart-row { gap: 8px; padding: 10px 10px; }
+  .page-head {
+    padding: 22px 20px;
+    margin-bottom: 16px;
+    border-radius: 18px;
+  }
+
+  .page-title {
+    font-size: 28px;
+  }
+
+  .page-desc {
+    font-size: 13px;
+  }
+
+  .page-head-art {
+    right: 6px;
+    bottom: -26px;
+    font-size: 110px;
+  }
+
+  .platform-tabs {
+    gap: 6px;
+    margin: 0 -14px 10px;
+    padding: 2px 14px 4px;
+  }
+
+  .platform-tab {
+    height: 34px;
+    padding: 0 14px;
+    font-size: 12.5px;
+  }
+
+  .filter-panel {
+    padding: 10px 12px;
+    gap: 8px;
+    border-radius: 14px;
+    margin-bottom: 14px;
+  }
+
+  .filter-row {
+    gap: 8px;
+    align-items: flex-start;
+  }
+
+  .filter-label {
+    width: 100%;
+    font-size: 10px;
+    padding-left: 2px;
+  }
+
+  .sublist-tab,
+  .vip-filter-btn {
+    padding: 5px 12px;
+    font-size: 12px;
+  }
+
+  .chart-panel {
+    border-radius: 16px;
+  }
+
+  .chart-toolbar {
+    padding: 14px 14px 10px;
+  }
+
+  .toolbar-name {
+    font-size: 15px;
+  }
+
+  .toolbar-count {
+    font-size: 11px;
+  }
+
+  .play-all-btn {
+    padding: 6px 13px;
+    font-size: 12px;
+  }
+
+  .chart-header-row,
+  .chart-row {
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .chart-header-row {
+    font-size: 10px;
+  }
+
+  /* 手机隐藏歌手与时长列，把空间留给歌名与操作 */
+  .col-artist,
+  .col-duration {
+    display: none;
+  }
+
+  .col-rank { width: 28px; }
+  .col-cover { width: 42px; }
+  .col-action { width: 88px; opacity: 1; gap: 0; }
+
+  .rank-badge {
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+    font-size: 11px;
+  }
+
+  .col-cover img.row-cover {
+    width: 42px;
+    height: 42px;
+    border-radius: 9px;
+  }
+
+  .row-title {
+    font-size: 13px;
+  }
+
+  .action-btn {
+    width: 29px;
+    height: 29px;
+    font-size: 12px;
+  }
+
+  .cover-play {
+    display: none;
+  }
+
+  .load-more {
+    margin: 12px auto 16px;
+  }
+}
+
+/* ===== 超窄手机（≤480px）：进一步压缩操作列，避免歌名只剩两三个字 ===== */
+@media (max-width: 480px) {
+  .chart-header-row,
+  .chart-row {
+    gap: 6px;
+    padding: 8px 10px;
+  }
+
+  .col-rank { width: 24px; }
+  .col-cover { width: 38px; }
+  .col-action { width: 58px; }
+
+  .col-cover img.row-cover {
+    width: 38px;
+    height: 38px;
+  }
+
+  /* 收藏与播放是高频操作，添加列表按钮在超窄屏隐藏，给歌名让位 */
+  .add-btn {
+    display: none;
+  }
+
+  .row-title {
+    font-size: 12.5px;
+  }
 }
 </style>

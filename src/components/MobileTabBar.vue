@@ -63,41 +63,57 @@ function isActive(tab) {
     left: 0;
     right: 0;
     bottom: 0;
-    z-index: 95; /* 低于顶栏(100)/歌词全屏页，高于普通内容 */
+    z-index: 95; /* 低于顶栏(120)/播放条(200)，高于普通内容 */
     height: var(--tabbar-height);
-    padding-bottom: env(safe-area-inset-bottom, 0px); /* 高度含安全区，这里只做视觉兜底 */
+    padding: 0 18px env(safe-area-inset-bottom, 0px);
     display: flex;
     align-items: stretch;
-    background: var(--bg-secondary); /* 跟随主题：深色为深灰底、浅色为白底 */
-    backdrop-filter: blur(20px);
+    background: color-mix(in srgb, var(--bg-secondary) 90%, transparent);
+    backdrop-filter: blur(24px) saturate(160%);
     border-top: 1px solid var(--border-color);
   }
 
   .tab-item {
     flex: 1;
+    max-width: 130px;
+    margin: 0 auto;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 3px;
-    color: var(--text-muted); /* 未选中灰字，选中态转网易云红 */
+    gap: 2px;
+    color: var(--text-muted);
     transition: color 0.2s;
     -webkit-tap-highlight-color: transparent;
+  }
+
+  /* 图标胶囊：选中时出现淡红底，像网易云底栏的高亮块 */
+  .tab-icon {
+    width: 23px;
+    height: 23px;
+    padding: 3px 11px;
+    box-sizing: content-box;
+    border-radius: 999px;
+    transition: background 0.22s var(--ease), color 0.2s, transform 0.22s var(--ease);
   }
 
   .tab-item.active {
     color: var(--accent);
   }
 
-  .tab-icon {
-    width: 22px;
-    height: 22px;
+  .tab-item.active .tab-icon {
+    background: var(--accent-soft);
+    transform: translateY(-1px);
   }
 
   .tab-label {
     font-size: 10px;
     line-height: 1;
-    transform: scale(0.92); /* 微缩文字更接近原生 App 的紧凑标签观感 */
+    transform: scale(0.94);
+  }
+
+  .tab-item.active .tab-label {
+    font-weight: 700;
   }
 }
 </style>

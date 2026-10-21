@@ -82,12 +82,13 @@ async function toggleFav() {
 </script>
 
 <style scoped>
+/* 歌曲行：左侧排名/封面 + 中部信息 + 右侧时长/操作，hover 时整行浅色底 */
 .song-card {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 10px 16px;
-  border-radius: var(--radius-sm);
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 12px;
   cursor: pointer;
   transition: background 0.2s;
 }
@@ -95,26 +96,28 @@ async function toggleFav() {
 .song-card:hover { background: var(--bg-hover); }
 
 .rank {
-  width: 32px;
+  width: 26px;
   text-align: center;
   flex-shrink: 0;
 }
 
 .rank-num {
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 800;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 
-.rank-num.top-three { color: var(--accent-light); }
+.rank-num.top-three { color: var(--accent); }
 
 .cover {
-  width: 44px;
-  height: 44px;
-  border-radius: 6px;
+  width: 46px;
+  height: 46px;
+  border-radius: 10px;
   object-fit: cover;
   flex-shrink: 0;
+  background: var(--bg-hover);
+  box-shadow: 0 2px 8px rgba(20, 20, 35, 0.1);
 }
 
 .info {
@@ -125,12 +128,13 @@ async function toggleFav() {
 .title-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  min-width: 0;
 }
 
 .title {
-  font-size: 14px;
-  font-weight: 500;
+  font-size: 13.5px;
+  font-weight: 600;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -140,40 +144,44 @@ async function toggleFav() {
 .platform-tag {
   font-size: 10px;
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: 6px;
   flex-shrink: 0;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .vip-badge {
   font-size: 10px;
   padding: 1px 5px;
-  border-radius: 4px;
-  background: linear-gradient(135deg, #f59e0b, #d97706);
+  border-radius: 5px;
+  background: linear-gradient(135deg, #f7b94a, #e09a2c);
   color: white;
-  font-weight: 700;
+  font-weight: 800;
   flex-shrink: 0;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.4px;
 }
 
 .artist {
-  font-size: 12px;
-  color: var(--text-secondary);
-  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .duration {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
   flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 播放 / 添加到播放列表按钮 */
 .action-btn {
-  font-size: 14px;
-  color: var(--text-secondary);
-  width: 32px;
-  height: 32px;
+  font-size: 12px;
+  color: var(--text-muted);
+  width: 30px;
+  height: 30px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -184,14 +192,14 @@ async function toggleFav() {
 
 .action-btn:hover { color: var(--text-primary); background: var(--bg-hover); }
 
-/* 播放按钮：主色强调，方便我的喜欢/历史播放列表快速播放 */
-.play-btn:hover { color: #fff; background: var(--accent-light); }
+/* 播放按钮：hover 变红，方便我的喜欢/历史播放列表快速播放 */
+.play-btn:hover { color: #fff; background: var(--accent); }
 
 .fav-btn {
-  font-size: 16px;
+  font-size: 15px;
   color: var(--text-muted);
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -202,4 +210,38 @@ async function toggleFav() {
 
 .fav-btn:hover { color: var(--text-secondary); background: var(--bg-hover); }
 .fav-btn.favorited { color: #ef4444; }
+
+/* 手机端：收紧间距，隐藏时长，让标题与歌手有更多空间 */
+@media (max-width: 767px) {
+  .song-card {
+    gap: 10px;
+    padding: 7px 6px;
+  }
+
+  .cover {
+    width: 42px;
+    height: 42px;
+    border-radius: 9px;
+  }
+
+  .duration {
+    display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .rank {
+    width: 20px;
+  }
+
+  .platform-tag {
+    display: none;
+  }
+
+  .action-btn,
+  .fav-btn {
+    width: 28px;
+    height: 28px;
+  }
+}
 </style>

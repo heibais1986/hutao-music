@@ -81,58 +81,61 @@ watch(() => store.showPlaylist, (v) => {
   position: absolute;
   bottom: 100%;
   right: 32px;
-  width: 380px;
-  max-height: 420px;
+  width: 400px;
+  max-height: 460px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
+  border-radius: 18px;
+  box-shadow: var(--shadow-lg);
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  margin-bottom: 10px;
 }
 
 .playlist-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px;
+  padding: 16px 18px;
   border-bottom: 1px solid var(--border-color);
 }
 
 .playlist-header h3 {
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 800;
+  letter-spacing: -0.01em;
 }
 
 .clear-btn {
   font-size: 12px;
   color: var(--text-muted);
-  padding: 4px 12px;
-  border-radius: var(--radius-sm);
+  padding: 5px 12px;
+  border-radius: 999px;
   border: 1px solid var(--border-color);
   transition: all 0.2s;
 }
 
 .clear-btn:hover {
   color: #ef4444;
-  border-color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.06);
 }
 
 /* 头部右侧操作区：清空 + 关闭 */
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 /* 关闭播放列表面板按钮 */
 .close-btn {
-  font-size: 22px;
+  font-size: 20px;
   line-height: 1;
   color: var(--text-muted);
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -148,26 +151,35 @@ watch(() => store.showPlaylist, (v) => {
 .playlist-list {
   flex: 1;
   overflow-y: auto;
-  padding: 8px 0;
+  padding: 6px;
 }
 
 .playlist-item {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 16px;
+  gap: 11px;
+  padding: 8px 10px;
+  border-radius: 12px;
   cursor: pointer;
   transition: background 0.2s;
 }
 
 .playlist-item:hover { background: var(--bg-hover); }
-.playlist-item.active { background: rgba(236, 65, 65, 0.12); }
+
+.playlist-item.active {
+  background: var(--accent-softer);
+}
+
+.playlist-item.active .item-title {
+  color: var(--accent);
+}
 
 .item-cover {
-  width: 40px;
-  height: 40px;
-  border-radius: 6px;
+  width: 42px;
+  height: 42px;
+  border-radius: 9px;
   object-fit: cover;
+  background: var(--bg-hover);
 }
 
 .item-info {
@@ -177,7 +189,7 @@ watch(() => store.showPlaylist, (v) => {
 
 .item-title {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -188,12 +200,16 @@ watch(() => store.showPlaylist, (v) => {
   font-size: 11px;
   color: var(--text-muted);
   margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .item-duration {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
   flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .remove-btn {
@@ -207,23 +223,33 @@ watch(() => store.showPlaylist, (v) => {
   border-radius: 50%;
   opacity: 0;
   transition: all 0.2s;
+  flex-shrink: 0;
 }
 
 .playlist-item:hover .remove-btn { opacity: 1; }
 .remove-btn:hover { color: #ef4444; background: rgba(239, 68, 68, 0.1); }
 
 .empty-state {
-  padding: 40px;
+  padding: 48px 24px;
   text-align: center;
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: 13px;
 }
 
-/* 手机端（≤767px）：宽度按屏幕自适应，靠右留边距，避免溢出屏幕 */
+/* 手机端：面板与迷你播放器同宽（左右各留 10px），不超出屏幕 */
 @media (max-width: 767px) {
   .playlist-panel {
-    width: min(380px, calc(100vw - 24px));
-    right: 12px;
+    left: 0;
+    right: 0;
+    width: auto;
+    max-height: min(58vh, 440px);
+    margin-bottom: 10px;
+    border-radius: 18px;
+  }
+
+  /* 触屏没有 hover，删除按钮必须常显，否则无法移除歌曲 */
+  .remove-btn {
+    opacity: 1;
   }
 }
 </style>
