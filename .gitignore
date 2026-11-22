@@ -14,3 +14,7 @@ server/log/history/
 worker/.wrangler/
 worker/dev-out.log
 worker/dev-err.log
+# Windows 文件权限修复的备份/恢复脚本，属于本机环境产物，不入库
+acl-recovery/
+# 聚合接口修复时的第三方 API 参考页面，仅本地留档
+index1.html
