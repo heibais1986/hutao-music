@@ -174,9 +174,10 @@ npm run worker:deploy
 日常发布新版本只需重跑第 4 步。APK 发布流程（对应 Node 版的 server/downloads 目录）：
 
 ```bash
+# 注意：必须加 --remote，否则只写到本地模拟存储，线上不生效
 cd worker
-npx wrangler r2 object put hutao-music-downloads/version.json --file=../server/downloads/version.json
-npx wrangler r2 object put "hutao-music-downloads/胡桃音悦-1.0.4.apk" --file=<apk 路径>
+npx wrangler r2 object put hutao-music-downloads/version.json --file=../server/downloads/version.json --content-type=application/json --remote
+npx wrangler r2 object put "hutao-music-downloads/胡桃音悦-1.0.6.apk" --file=../server/downloads/胡桃音悦-1.0.6.apk --content-type=application/vnd.android.package-archive --remote
 ```
 
 本地调试：
