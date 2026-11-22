@@ -191,6 +191,7 @@ import { getFavorites, addFavorite, removeFavorite } from '../utils/storage'
 import { getSongUrl, getLyrics } from '../services/api'
 import { toAbsolute } from '../services/api'
 import { initAudioGraph, enableSpectrumGraph, setGraphVolume, resumeAudio, setSpectrumActive, registerCanvas, isGraphActive } from '../utils/spectrum'
+import { nativeUpdateState, registerNativeMediaCommands, unregisterNativeMediaCommands } from '../utils/nativeMedia'
 import Playlist from './Playlist.vue'
 import AudioVisualizer from './AudioVisualizer.vue'
 
@@ -511,6 +512,8 @@ function onVisibilityChange() {
 
 function updateLyrics() {
   store.currentTime = audio.currentTime
+  // 顺带把播放进度同步给 Android 通知栏（nativeUpdateState 内部按签名节流，约 15 秒一次）
+  pushNativeState()
   if (!parsedLyrics.value.length) return
   const t = audio.currentTime
   let idx = -1
@@ -566,25 +569,73 @@ async function prefetchNextUrl() {
 
 // 媒体会话：锁屏/通知栏显示歌曲信息与播放控制，也是 iOS Safari 后台持续播放的必要条件
 function setupMediaSession() {
-  if (!('mediaSession' in navigator)) return
-  const update = () => {
-    if (!store.currentSong) return
-    const cover = store.currentSong.cover
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title: store.currentSong.title || '未知歌曲',
-      artist: store.currentSong.artist || '未知歌手',
-      album: store.currentSong.album || '胡桃音悦',
-      artwork: cover ? [{ src: toAbsolute(cover), sizes: '512x512', type: 'image/jpeg' }] : []
-    })
-    navigator.mediaSession.playbackState = store.isPlaying ? 'playing' : 'paused'
+  if ('mediaSession' in navigator) {
+    const update = () => {
+      if (!store.currentSong) return
+      const cover = store.currentSong.cover
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: store.currentSong.title || '未知歌曲',
+        artist: store.currentSong.artist || '未知歌手',
+        album: store.currentSong.album || '胡桃音悦',
+        artwork: cover ? [{ src: toAbsolute(cover), sizes: '512x512', type: 'image/jpeg' }] : []
+      })
+      navigator.mediaSession.playbackState = store.isPlaying ? 'playing' : 'paused'
+    }
+    try {
+      navigator.mediaSession.setActionHandler('play', () => store.togglePlay())
+      navigator.mediaSession.setActionHandler('pause', () => store.togglePlay())
+      navigator.mediaSession.setActionHandler('nexttrack', () => store.playNext())
+      navigator.mediaSession.setActionHandler('previoustrack', () => store.playPrev())
+    } catch { /* 个别平台不支持个别 action，忽略 */ }
+    watch(() => [store.currentSong, store.isPlaying], update)
   }
-  try {
-    navigator.mediaSession.setActionHandler('play', () => store.togglePlay())
-    navigator.mediaSession.setActionHandler('pause', () => store.togglePlay())
-    navigator.mediaSession.setActionHandler('nexttrack', () => store.playNext())
-    navigator.mediaSession.setActionHandler('previoustrack', () => store.playPrev())
-  } catch { /* 个别平台不支持个别 action，忽略 */ }
-  watch(() => [store.currentSong, store.isPlaying], update)
+  // Android 原生播控桥：Capacitor 的 WebView 不桥接 mediaSession，
+  // 需要把同样的状态推给前台服务，才能显示带 上一首/播放暂停/下一首 的 MediaStyle 通知
+  setupNativeMedia()
+}
+
+// 把当前歌曲与播放状态推给 Android 通知栏（nativeUpdateState 内部按内容签名节流，可高频调用）
+function pushNativeState() {
+  const song = store.currentSong
+  nativeUpdateState({
+    title: song ? song.title || '未知歌曲' : '',
+    artist: song ? song.artist || '未知歌手' : '',
+    album: song ? song.album || '胡桃音悦' : '',
+    cover: song && song.cover ? toAbsolute(song.cover) : '',
+    playing: store.isPlaying,
+    position: audio ? audio.currentTime : 0
+  })
+}
+
+// 注册原生命令入口：通知按钮/锁屏/线控的点击由原生 eval 回调到这里，交给 store 执行真正的播控
+function setupNativeMedia() {
+  registerNativeMediaCommands((cmd) => {
+    switch (cmd) {
+      case 'play':
+        if (!store.isPlaying) store.togglePlay()
+        break
+      case 'pause':
+        if (store.isPlaying) store.togglePlay()
+        break
+      case 'playPause':
+        store.togglePlay()
+        break
+      case 'next':
+        store.playNext()
+        break
+      case 'prev':
+        store.playPrev()
+        break
+      default:
+        // seek / 未知命令暂不支持（歌词点击跳转由界面操作），忽略即可
+        break
+    }
+    // 命令落地后立即同步一次状态，保证通知栏按钮图标与实际播放一致
+    pushNativeState()
+  })
+  // 切歌/播放暂停都是关键状态变化，立即刷新通知（进度由 timeupdate 顺带低频同步）
+  watch(() => [store.currentSong, store.isPlaying], pushNativeState)
+  pushNativeState()
 }
 
 // 切歌异步令牌：currentSong 的 watch 回调里有多个 await（取播放地址/歌词），
@@ -903,6 +954,8 @@ onMounted(() => {
 onUnmounted(() => {
   if (playFailedTimer) clearTimeout(playFailedTimer)
   if (unregisterMiniSpec) unregisterMiniSpec()
+  // 移除原生播控命令入口，避免残留回调引用已销毁组件
+  unregisterNativeMediaCommands()
   document.removeEventListener('click', onDocClick)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   document.removeEventListener('mousemove', onDragMove)

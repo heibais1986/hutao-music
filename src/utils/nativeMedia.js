@@ -1,0 +1,79 @@
+// 原生播控桥接：把网页播放状态推给 Android 通知栏控制条，并接收通知按钮的命令。
+//
+// 为什么需要单独一个模块：
+// Capacitor 的 WebView 不会把 navigator.mediaSession 接到 Android 平台的 MediaSession，
+// 所以网页里设置的锁屏信息不会变成通知栏里「正在播放 + 播放/暂停/上一首/下一首」的控制条。
+// 原生侧由 com.hutao.music.MusicControlPlugin 提供 updateState（推送状态）与 stop（收起通知），
+// 并用 Bridge.eval 调用这里的 window.__hutaoMediaCmd 把按钮点击送回网页。
+//
+// 网页版（浏览器）里 window.Capacitor 不存在，所有方法退化为空操作，不影响播放。
+
+// 取原生插件代理：非原生环境或插件未注册时返回 null
+function plugin() {
+  const cap = window.Capacitor
+  if (!cap || typeof cap.isNativePlatform !== 'function' || !cap.isNativePlatform()) return null
+  return (cap.Plugins && cap.Plugins.MusicControl) || null
+}
+
+// 是否运行在原生 App 内（前端据此决定要不要通知前台服务）
+export function isNativeApp() {
+  return !!plugin()
+}
+
+// 上一次推送的内容签名：相同内容不再重复调用原生，避免高频刷新通知导致闪烁与耗电
+let lastSignature = ''
+let lastPushAt = 0
+
+/**
+ * 推送播放状态到原生通知栏。
+ * @param {object} s
+ * @param {string} s.title    歌名
+ * @param {string} s.artist   歌手
+ * @param {string} s.album    专辑（可空）
+ * @param {string} s.cover    封面绝对地址（http/https，原生负责下载）
+ * @param {boolean} s.playing 是否正在播放
+ * @param {number} s.position 当前进度（秒）
+ */
+export function nativeUpdateState(s) {
+  const p = plugin()
+  if (!p || !s) return
+  // 封面只接受 http(s) 绝对地址：原生用 HttpURLConnection 下载，
+  // data:/blob: 之类的地址交给原生反而解析失败（App 已声明 allowsCleartextTraffic）
+  let cover = typeof s.cover === 'string' ? s.cover : ''
+  if (cover.startsWith('//')) cover = 'https:' + cover // 协议相对地址：原生没有 document 可继承协议
+  if (!/^https?:\/\//i.test(cover)) cover = ''
+  const playing = !!s.playing
+  const title = s.title || ''
+  const artist = s.artist || ''
+  const album = s.album || ''
+  // 签名不含进度：播放中进度每秒变化，纳入会导致通知每秒重建
+  const signature = `${title}|${artist}|${album}|${cover}|${playing}`
+  const now = Date.now()
+  const keyChanged = signature !== lastSignature
+  // 节流：内容未变时最多每 15 秒同步一次进度（用于锁屏/系统面板的时间位置），内容变了立刻推
+  if (!keyChanged && now - lastPushAt < 15000) return
+  lastSignature = signature
+  lastPushAt = now
+  // 插件方法返回 Promise，失败（如旧版 APK 无此插件）不影响网页播放
+  p.updateState({ title, artist, album, cover, playing, position: Number(s.position) || 0 }).catch(() => {})
+}
+
+/**
+ * 注册原生 → 网页的命令入口（通知按钮 / 锁屏 / 线控）。
+ * @param {(cmd: 'play'|'pause'|'playPause'|'next'|'prev', arg: number) => void} handler
+ */
+export function registerNativeMediaCommands(handler) {
+  // 命名为 __hutao 前缀：原生侧 Bridge.eval 硬编码调用同名全局函数
+  window.__hutaoMediaCmd = (cmd, arg) => {
+    try {
+      handler(cmd, arg)
+    } catch {
+      // 命令执行失败（如当前无歌曲）：静默丢弃，避免影响网页运行
+    }
+  }
+}
+
+/** 卸载命令入口，组件销毁时调用，防止残留回调引用已销毁的 store */
+export function unregisterNativeMediaCommands() {
+  delete window.__hutaoMediaCmd
+}
