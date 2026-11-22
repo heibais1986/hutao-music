@@ -45,22 +45,39 @@ async function request(method, url, config = {}) {
     method,
     headers,
     body,
+    // maxRedirects:0 → 不自动跟随 302，让业务代码从 Location 头拿真实音频直链
+    // （meting / baka 等 API 用 302 重定向到 CDN，跟随下载整首歌既慢又拿不到地址）
+    redirect: config.maxRedirects === 0 ? 'manual' : 'follow',
     // timeout（毫秒）到点中断请求；AbortSignal.timeout 在 Workers 与 Node18+ 均可用
     signal: config.timeout ? AbortSignal.timeout(config.timeout) : undefined
   })
   // 先读文本再尝试 JSON.parse，而不是 res.json()：
   // 部分 API 声明 text/plain 但内容是 JSON，axios 默认也会强制尝试 JSON 解析
-  const text = await res.text()
-  let data = text
-  try { data = JSON.parse(text) } catch { /* 非 JSON 保持文本 */ }
-  // 与 axios 默认 validateStatus 一致：仅 2xx 视为成功
-  if (res.status < 200 || res.status >= 300) {
+  // 3xx 重定向响应无正文可解析，跳过读取避免把音频字节塞进 data
+  let data = ''
+  if (res.status < 300 || res.status >= 400) {
+    const text = await res.text()
+    data = text
+    try { data = JSON.parse(text) } catch { /* 非 JSON 保持文本 */ }
+  }
+  // validateStatus：业务传函数时按其判断成功与否（如 s => s < 400 接受 302），
+  // 否则沿用 axios 默认的仅 2xx 成功语义
+  const ok = typeof config.validateStatus === 'function'
+    ? config.validateStatus(res.status)
+    : res.status >= 200 && res.status < 300
+  if (!ok) {
     const err = new Error(`Request failed with status code ${res.status}`)
     err.response = { status: res.status, data }
     throw err
   }
   // 返回结构对齐 axios response：业务代码统一解构 data，个别地方读 status
-  return { data, status: res.status, headers: res.headers }
+  // headers 转成"小写属性 + get() 方法"的兼容对象：
+  // Node axios 里 resp.headers.location 属性访问可用，Workers 原生 Headers 只支持 get()，
+  // 两种写法都兜住，业务代码无需区分运行环境
+  const headerObj = {}
+  res.headers.forEach((v, k) => { headerObj[k.toLowerCase()] = v })
+  headerObj.get = (k) => headerObj[String(k).toLowerCase()] ?? null
+  return { data, status: res.status, headers: headerObj }
 }
 
 export default {
