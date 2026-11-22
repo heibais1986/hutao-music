@@ -12,7 +12,29 @@ const QUALITY_MAP = { standard: 'standard', high: 'exhigh', lossless: 'lossless'
 // ==================== 网易云音乐第三方 API ====================
 // 优先级从高到低依次尝试，每个 API 支持 standard/high/lossless 三种音质
 export const neteaseThirdPartyApis = [
-  // tmetu：稳定，支持歌词，响应快
+  // meting（qijieya）：参考 index1.html 的方案，type=url 返回 302 重定向到网易云真实音频直链。
+  // 实测最稳定，故放第一优先级；maxRedirects:0 只读 Location 头，不下载音频本体
+  {
+    name: 'meting-url',
+    fetch: async (id, quality) => {
+      const resp = await axios.get(`https://api.qijieya.cn/meting/?server=netease&type=url&id=${id}`, {
+        headers, timeout: 5000, maxRedirects: 0, validateStatus: s => s < 400
+      })
+      // 302/301 时真实音频地址在 Location；id 无效时返回 200 且 body 为空，视为失败
+      const url = resp.headers.location || (typeof resp.data === 'string' && resp.data.startsWith('http') ? resp.data : null)
+      if (!url) return { url: null }
+      // 顺带取歌词（type=lrc 返回 LRC 文本），失败不影响播放
+      let lyric = null
+      try {
+        const lrcResp = await axios.get(`https://api.qijieya.cn/meting/?server=netease&type=lrc&id=${id}`, {
+          headers, timeout: 4000, responseType: 'text', transformResponse: [d => d]
+        })
+        if (typeof lrcResp.data === 'string' && lrcResp.data.includes('[')) lyric = lrcResp.data
+      } catch { /* 歌词可选 */ }
+      return { url, lyric }
+    }
+  },
+  // tmetu：稳定，支持歌词，响应快（近期实测已失效，保留作候选，失败会自动跳到下一个）
   {
     name: 'tmetu',
     fetch: async (id, quality) => {

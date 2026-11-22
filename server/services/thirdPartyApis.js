@@ -9,6 +9,20 @@ const headers = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36'
 }
 
+// 判断一个播放地址是否是"网页链接"而非真实音频：
+// 部分第三方 API（如 bugpk 失效后）会返回 music.163.com/song?id=xx 这类详情页地址，
+// 它也是 http 开头，旧逻辑会误判为可用，导致前端拿到后无法播放（参考 index1.html 的可用性校验思路）
+function isPlayableUrl(url) {
+  if (!url || typeof url !== 'string' || !url.startsWith('http')) return false
+  // 详情页/网页地址特征：命中任意一条就视为不可播放
+  const badPatterns = [
+    /music\.163\.com\/(?:song|#)/i,   // 网易云歌曲详情页
+    /y\.qq\.com\/(?:n|v8)/i,          // QQ音乐详情页
+    /\.html?(?:\?|$)/i                // 明确的 html 页面
+  ]
+  return !badPatterns.some(re => re.test(url))
+}
+
 // 尝试调用单个 API，5秒超时，返回 { url, lyric, ... } 或 null
 async function tryApi(name, fn) {
   try {
@@ -16,7 +30,8 @@ async function tryApi(name, fn) {
       fn(),
       new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000))
     ])
-    if (result?.url && result.url.startsWith('http')) {
+    // 除 http 前缀外还要排除"网页链接"，避免把详情页地址当成播放地址返回
+    if (result?.url && isPlayableUrl(result.url)) {
       return result
     }
     return null

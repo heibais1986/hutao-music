@@ -11,7 +11,42 @@ const QQ_QUALITY_MAP = { standard: '320k', high: 'flac', lossless: 'flac24bit' }
 
 // ==================== QQ音乐第三方 API ====================
 // 使用 QQ_QUALITY_MAP 映射音质：standard=320k, high=flac, lossless=flac24bit
+// 按音质从 tang 详情返回中挑选播放地址（参考 index1.html 的 pickBestPlayUrl）：
+// tang 返回扁平字段 song_play_url_sq/pq/hq/standard/fq 等，按请求音质就近取档，
+// 请求档位没有时逐级降级，保证尽量能拿到可播放的直链
+function pickTangPlayUrl(d, quality) {
+  const order = {
+    lossless: ['song_play_url_sq', 'song_play_url_pq', 'song_play_url_hq', 'song_play_url_standard', 'song_play_url'],
+    high: ['song_play_url_hq', 'song_play_url_sq', 'song_play_url_standard', 'song_play_url'],
+    standard: ['song_play_url_standard', 'song_play_url_hq', 'song_play_url']
+  }
+  for (const key of order[quality] || order.standard) {
+    if (d[key]) return d[key]
+  }
+  return null
+}
+
 export const qqThirdPartyApis = [
+  // tang（music_open_api）：参考 index1.html，只带 mid 即可返回多档播放直链 + 歌词 + 封面，
+  // 实测对付费歌曲也能解析，故提到第一优先级
+  {
+    name: 'tang-mid',
+    fetch: async (id, quality) => {
+      const { data } = await axios.get(`https://tang.api.s01s.cn/music_open_api.php`, {
+        params: { mid: id, type: 'json' },
+        headers, timeout: 6000
+      })
+      // 响应校验：必须带 song_mid 才是有效详情，否则视为失败走下一个 API
+      if (!data || typeof data !== 'object' || !data.song_mid) return { url: null }
+      return {
+        url: pickTangPlayUrl(data, quality),
+        lyric: data.song_lyric || data.lyric,
+        name: data.song_title || data.song_name,
+        artist: data.singer_name,
+        cover: data.album_pic || data.singer_pic
+      }
+    }
+  },
   // vkeys：简单稳定，直接返回播放地址
   {
     name: 'vkeys',
@@ -119,17 +154,8 @@ export const qqThirdPartyApis = [
       return { url: data?.data?.url, name: data?.data?.title, artist: data?.data?.singer, cover: data?.data?.cover }
     }
   },
-  // tang：VIP 级
-  {
-    name: 'tang',
-    fetch: async (id, quality) => {
-      const { data } = await axios.get(`https://tang.api.s01s.cn/music_open_api.php`, {
-        params: { mid: id },
-        headers, timeout: 5000
-      })
-      return { url: data?.data?.url, name: data?.data?.title, artist: data?.data?.singer, cover: data?.data?.cover }
-    }
-  },
+  // tang（旧写法已废弃）：tang 返回的是扁平字段而非 data.url，原实现永远取不到地址，
+  // 已由列表首位的 tang-mid 替代，此处删除避免白白消耗一次 5 秒超时
   // cyapi：VIP 账号级，支持无损
   {
     name: 'cyapi',
