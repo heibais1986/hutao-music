@@ -126,14 +126,16 @@ router.get('/url', async (req, res) => {
           break
       }
     }
-    // 跨域直链（http/https 域名）统一走 /api/proxy/audio 同源转发：
-    // 音频接入 AudioContext 频谱分析后，浏览器对无 CORS 头的跨域媒体会静音，
-    // 代理保证同源可播放且频谱有数据（已走代理的相对路径 /api/... 不再处理）
+    // url 始终返回 /api/proxy/audio 同源代理地址：旧版 App 与无 CORS 的域名继续走它，行为不变。
+    // 1.0.8 新增 directUrl：https 的 CDN 直链单独返回，新版前端优先直连（与 Worker 保持一致）；
+    // http 直链（https 页面混合内容被拦）与已代理的相对路径不生成 directUrl
+    let directUrl = null
     if (url && !url.startsWith('/')) {
+      if (url.startsWith('https://')) directUrl = url
       url = `/api/proxy/audio?url=${encodeURIComponent(url)}`
     }
     // 拿不到真实音频时不返回 demo，前端据此提示"无法获取"并跳过，url 保持为 null
-    res.json({ code: 200, data: { url, availableQualities } })
+    res.json({ code: 200, data: { url, directUrl, availableQualities } })
   } catch (e) {
     res.json({ code: 200, data: { url: null, availableQualities: null } })
   }

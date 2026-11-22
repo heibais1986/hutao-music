@@ -303,13 +303,20 @@ async function setQuality(q) {
     const t = audio.currentTime
     const wasPlaying = store.isPlaying
     const seq = loadSeq // 记录当前切歌世代，await 期间若发生切歌则世代变化
-    const url = await getSongUrl(song, q)
+    const res = await getSongUrl(song, q)
     // 地址迟到时可能已切歌，丢弃结果，避免旧歌地址覆盖新歌
     if (seq !== loadSeq || store.currentSong?.id !== song.id) return
-    if (url) {
-      audio.src = url
-      audio.currentTime = t
-      downloadUrl.value = url
+    const playUrl = res.directUrl || res.url
+    if (playUrl) {
+      // 与切歌一致：优先直链并登记代理回退；直链失败由 onAudioError 换回代理续播
+      audio.src = playUrl
+      fallbackProxyUrl = res.directUrl && res.url !== res.directUrl ? res.url : ''
+      fallbackSeq = loadSeq
+      // 先设 src 再取 currentTime：赋值后媒体重置，进度需元数据就绪才能恢复
+      audio.addEventListener('loadedmetadata', () => {
+        if (seq === loadSeq && t > 0) audio.currentTime = t
+      }, { once: true })
+      downloadUrl.value = (res.directUrl && res.url) || playUrl
       if (wasPlaying) audio.play().catch(() => {})
     }
   }
@@ -401,8 +408,48 @@ function showPlayFailed() {
   }, 2000)
 }
 
+// 1.0.8 直连加速：优先用后端返回的 CDN 直链（秒开），并记下同源代理地址作回退。
+// fallbackProxyUrl 非空 = 当前 src 是直链且尚未回退过；回退一次后置空避免死循环
+let fallbackProxyUrl = ''
+// 回退地址所属的切歌世代：换歌后旧直链的报错不得触发新歌曲的回退/跳过
+let fallbackSeq = 0
+
+// 给 https 直链生成代理回退地址（与后端 /api/proxy/audio 包装逻辑一致）；非 https 返回空
+function toProxyFallback(u) {
+  if (!u || !u.startsWith('https://')) return ''
+  return toAbsolute(`/api/proxy/audio?url=${encodeURIComponent(u)}`)
+}
+
+// 直链播放失败（域名挂了/链接过期/无 CORS/Referer 防盗链被拒）时自动回退代理重试一次，
+// 代理也失败才提示"无法播放"并跳下一首——直连负责快，代理负责稳
+function onAudioError() {
+  if (!audio || fallbackSeq !== loadSeq) return
+  const code = audio.error ? audio.error.code : 0
+  // 0=无错误 1=主动 abort（切歌拆台 removeAttribute+load 触发），均忽略
+  if (code === 1 || code === 0) return
+  if (!fallbackProxyUrl) {
+    showPlayFailed()
+    return
+  }
+  const proxy = fallbackProxyUrl
+  fallbackProxyUrl = '' // 只回退一次
+  const t = store.currentTime
+  const seq = loadSeq
+  audio.src = proxy
+  downloadUrl.value = proxy // 直链已不可用，下载也改用代理通道
+  // 代理响应可能已缓存整曲或支持 Range，元数据就绪后续播断点
+  audio.addEventListener('loadedmetadata', () => {
+    if (seq === loadSeq && t > 0) audio.currentTime = t
+  }, { once: true })
+  audio.play().catch(() => {})
+}
+
 function initAudio() {
   audio = new Audio()
+  // 1.0.8：直链是跨域资源，频谱经 AudioContext 分析时浏览器对无 CORS 头的跨域媒体会静音；
+  // 声明匿名 CORS 让网易/QQ 等带 ACAO:* 的 CDN 直连也有频谱数据。
+  // 无 CORS 的直连会加载失败，由 error 回退到同源代理（同源不受该属性影响），不会哑播
+  audio.crossOrigin = 'anonymous'
   // 默认不接管 Web Audio：先按原生 audio 直出（audio.volume 控音量），保证一定有声音。
   // 仅当用户开启频谱且首次手势成功激活图时才切换为 GainNode 控音（见 onFirstGesture / enableSpectrumGraph）
   initAudioGraph(audio)
@@ -411,6 +458,7 @@ function initAudio() {
   setSpectrumActive(store.isPlaying)
   audio.addEventListener('timeupdate', updateLyrics)
   audio.addEventListener('ended', onEnded)
+  audio.addEventListener('error', onAudioError)
   audio.addEventListener('loadedmetadata', () => {
     store.duration = audio.duration
   })
@@ -489,7 +537,8 @@ function onEnded() {
 }
 
 // 预取下一首播放地址：后台切歌时不发起网络请求，直接秒切，规避手机浏览器后台 JS 冻结
-const nextUrlCache = { id: null, url: '' }
+// 同时缓存代理地址与直链：直链负责秒开，代理负责兜底
+const nextUrlCache = { id: null, url: '', directUrl: '' }
 
 function getNextSong() {
   const list = store.playlist
@@ -505,11 +554,12 @@ async function prefetchNextUrl() {
   if (next.audioUrl || next.sourceUrl) return
   if (nextUrlCache.id === next.id) return
   try {
-    const url = await getSongUrl(next, quality.value)
+    const res = await getSongUrl(next, quality.value)
     // 只在成功时同时写 id 与 url：失败时若单独清 url 会把上一轮有效缓存作废（原实现的笔误）
-    if (url) {
+    if (res.url) {
       nextUrlCache.id = next.id
-      nextUrlCache.url = url
+      nextUrlCache.url = res.url
+      nextUrlCache.directUrl = res.directUrl || ''
     }
   } catch { /* 预取失败不影响正常播放 */ }
 }
@@ -559,6 +609,7 @@ watch(() => store.currentSong, async (song) => {
     audio.pause()
     audio.removeAttribute('src')
     audio.load()
+    fallbackProxyUrl = '' // 拆台触发的 error 属 code=1，但保险起见连同回退状态一起重置
     store.currentTime = 0
     store.duration = 0
     // 收藏状态从 IndexedDB 异步读取（同步读取已不适用）
@@ -571,11 +622,16 @@ watch(() => store.currentSong, async (song) => {
     let url = song.audioUrl || song.sourceUrl || ''
     // 直链播放地址（如 B站/抖音）可能是代理相对路径，APK 里需转成绝对地址
     url = toAbsolute(url)
+    // direct：秒开的 CDN 直链（1.0.8 直连加速）；url：同源代理回退。
+    // 歌曲自带直链时无代理回退，由 toProxyFallback 现场包装
+    let direct = ''
     // 命中预取缓存：后台自动切歌时直接复用，跳过网络探测
-      if (!url && nextUrlCache.id === song.id && nextUrlCache.url) {
+    if (!url && nextUrlCache.id === song.id && nextUrlCache.url) {
       url = nextUrlCache.url
+      direct = nextUrlCache.directUrl
       nextUrlCache.id = null
       nextUrlCache.url = ''
+      nextUrlCache.directUrl = ''
     }
     if (!url) {
       // 探测该歌曲可用音质，并确保使用实际可用的音质（用户偏好不可用时回退到可用最高档）
@@ -586,25 +642,41 @@ watch(() => store.currentSong, async (song) => {
         const prefer = ['lossless', 'high', 'standard'].find(q => availableQualities.value.includes(q))
         if (prefer && prefer !== quality.value) {
           quality.value = prefer
-          url = await getSongUrl(song, prefer)
+          const r2 = await getSongUrl(song, prefer)
           if (seq !== loadSeq) return
+          url = r2.url
+          direct = r2.directUrl
         } else {
           url = res.url
+          direct = res.directUrl
         }
       } else {
         url = res.url
+        direct = res.directUrl
       }
+    }
+    if (url && !direct && url.startsWith('https://') && !url.includes('/api/proxy/')) {
+      // 后端未提供 directUrl（旧版服务 / 歌曲自带直链）但地址本身是 https 跨域直链：
+      // 按后端同款逻辑包装代理回退地址，享受直连 + 兜底。
+      // 必须排除 /api/proxy/：APK 里 toAbsolute 后代理地址也以 https:// 开头
+      direct = url
+      url = toProxyFallback(url)
     }
     // 地址拿到时若已切歌，不再占用播放器
     if (seq !== loadSeq) return
     if (url) {
       audio.pause()
-      audio.src = url
+      // 优先直连 CDN（快约 300 倍），并登记代理回退：error 时 onAudioError 自动换回代理
+      const playUrl = direct || url
+      fallbackProxyUrl = direct && url !== direct ? url : ''
+      fallbackSeq = seq
+      audio.src = playUrl
       resumeAudio()
       setSpectrumActive(true)
       audio.play().catch(() => {})
       store.isPlaying = true
-      downloadUrl.value = url
+      // 下载走代理更稳（直链随时可能过期），无代理时用直链
+      downloadUrl.value = (direct && url) || playUrl
       prefetchNextUrl()
       const lrc = await getLyrics(song)
       // 歌词迟到同理：只在仍是本首歌时写入，避免旧歌歌词顶到新歌上

@@ -109,6 +109,10 @@ export async function searchArtists(keyword) {
 
 // 获取播放地址。quality: standard/high/lossless（音质档位，由播放器选择并持久化）。
 // detect=true 时后端同时探测该歌曲可用音质，返回 { url, availableQualities }
+// 1.0.8：统一返回 { url, directUrl, availableQualities }。
+//   url      = /api/proxy/audio 同源代理地址（可靠但慢，穿透 Cloudflare 仅 ~17KB/s，作回退）
+//   directUrl= 秒开的 CDN 直链（~6MB/s，优先使用；无 CORS 顾虑，前端设了 crossOrigin）
+//   directUrl 为 null 表示该地址只适合走代理（http 混合内容 / 证书异常 / 已代理相对路径）
 export async function getSongUrl(song, quality = 'standard', detect = false) {
   // 第三方搜索的歌曲：id 是第三方 ID，platformId 是官方 ID（用于歌词）
   // 播放时需要告诉后端使用第三方 API，但播放地址需要用官方 ID 获取
@@ -136,17 +140,19 @@ export async function getSongUrl(song, quality = 'standard', detect = false) {
     const res = await apiFetch(`${API_BASE}/song/url?${params}`)
     const json = await res.json()
     if (json.code === 200 && json.data?.url) {
-      // 探测时返回对象（含可用音质列表），否则返回 url 字符串，兼容两种调用方式
-      // 播放地址可能是后端代理的相对路径，APK 里需转成绝对地址
-      if (detect) return { url: toAbsolute(json.data.url), availableQualities: json.data.availableQualities || ['standard'] }
-      return toAbsolute(json.data.url)
+      // 代理地址与直链都要转绝对：APK 里 WebView origin 是本地，相对路径无法加载
+      const url = toAbsolute(json.data.url)
+      const directUrl = json.data.directUrl ? toAbsolute(json.data.directUrl) : ''
+      // 统一返回对象结构，调用方取 url / directUrl；detect 时附带可用音质列表
+      if (detect) return { url, directUrl, availableQualities: json.data.availableQualities || ['standard'] }
+      return { url, directUrl }
     }
   } catch (e) {
     console.warn('Get song URL failed:', e.message)
   }
   // 拿不到真实音频时返回空，由播放器提示"无法获取"并跳下一首，不再回退 demo
-  if (detect) return { url: null, availableQualities: ['standard'] }
-  return null
+  if (detect) return { url: null, directUrl: '', availableQualities: ['standard'] }
+  return { url: null, directUrl: '' }
 }
 
 export async function getLyrics(song) {
