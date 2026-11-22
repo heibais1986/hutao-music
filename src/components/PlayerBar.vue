@@ -302,7 +302,10 @@ async function setQuality(q) {
   if (song && audio && audio.src) {
     const t = audio.currentTime
     const wasPlaying = store.isPlaying
+    const seq = loadSeq // 记录当前切歌世代，await 期间若发生切歌则世代变化
     const url = await getSongUrl(song, q)
+    // 地址迟到时可能已切歌，丢弃结果，避免旧歌地址覆盖新歌
+    if (seq !== loadSeq || store.currentSong?.id !== song.id) return
     if (url) {
       audio.src = url
       audio.currentTime = t
@@ -503,8 +506,11 @@ async function prefetchNextUrl() {
   if (nextUrlCache.id === next.id) return
   try {
     const url = await getSongUrl(next, quality.value)
-    if (url) nextUrlCache.id = next.id
-    nextUrlCache.url = url
+    // 只在成功时同时写 id 与 url：失败时若单独清 url 会把上一轮有效缓存作废（原实现的笔误）
+    if (url) {
+      nextUrlCache.id = next.id
+      nextUrlCache.url = url
+    }
   } catch { /* 预取失败不影响正常播放 */ }
 }
 
@@ -531,8 +537,14 @@ function setupMediaSession() {
   watch(() => [store.currentSong, store.isPlaying], update)
 }
 
+// 切歌异步令牌：currentSong 的 watch 回调里有多个 await（取播放地址/歌词），
+// 慢请求返回时用户可能已切到其他歌/歌单；每次回调递增令牌，await 后校验令牌已变即丢弃过期结果。
+// 修复：旧歌地址迟到后抢占 audio.src，导致界面已是新歌单但声音播的是旧歌的竞态
+let loadSeq = 0
+
 watch(() => store.currentSong, async (song) => {
   if (!audio) return
+  const seq = ++loadSeq
   if (playFailedTimer) { clearTimeout(playFailedTimer); playFailedTimer = null }
   playFailedToast.value = false
   store.showLyricsPanel = false
@@ -541,9 +553,18 @@ watch(() => store.currentSong, async (song) => {
   store.currentLyricIndex = -1
   downloadUrl.value = ''
   if (song) {
+    // 切歌瞬间先停掉旧音频并清空 src：
+    // 只 pause 不清 src 时，后台恢复(onVisibilityChange)/手动暂停再播(isPlaying watch)
+    // 会把还挂在元素上的旧歌继续播出来；removeAttribute+load 同时中断旧歌的网络缓冲
+    audio.pause()
+    audio.removeAttribute('src')
+    audio.load()
+    store.currentTime = 0
+    store.duration = 0
     // 收藏状态从 IndexedDB 异步读取（同步读取已不适用）
     getFavorites().then(list => {
-      isFav.value = list.some(s => s.id === song.id)
+      // 结果返回时可能又切了歌，只在仍是同一首时更新收藏态
+      if (store.currentSong?.id === song.id) isFav.value = list.some(s => s.id === song.id)
     }).catch(() => {})
     // 封面渲染完成后注册迷你频谱画布（切歌时 v-if 重新挂载 canvas）
     nextTick(() => registerMiniSpectrum())
@@ -559,12 +580,14 @@ watch(() => store.currentSong, async (song) => {
     if (!url) {
       // 探测该歌曲可用音质，并确保使用实际可用的音质（用户偏好不可用时回退到可用最高档）
       const res = await getSongUrl(song, quality.value, true)
+      if (seq !== loadSeq) return // 已被更新的切歌取代，丢弃过期请求结果
       availableQualities.value = res.availableQualities || ['standard']
       if (!availableQualities.value.includes(quality.value)) {
         const prefer = ['lossless', 'high', 'standard'].find(q => availableQualities.value.includes(q))
         if (prefer && prefer !== quality.value) {
           quality.value = prefer
           url = await getSongUrl(song, prefer)
+          if (seq !== loadSeq) return
         } else {
           url = res.url
         }
@@ -572,6 +595,8 @@ watch(() => store.currentSong, async (song) => {
         url = res.url
       }
     }
+    // 地址拿到时若已切歌，不再占用播放器
+    if (seq !== loadSeq) return
     if (url) {
       audio.pause()
       audio.src = url
@@ -582,6 +607,8 @@ watch(() => store.currentSong, async (song) => {
       downloadUrl.value = url
       prefetchNextUrl()
       const lrc = await getLyrics(song)
+      // 歌词迟到同理：只在仍是本首歌时写入，避免旧歌歌词顶到新歌上
+      if (seq !== loadSeq) return
       if (lrc) {
         store.rawLyrics = lrc.lyrics || ''
         store.rawTransLyrics = lrc.transLyrics || ''
