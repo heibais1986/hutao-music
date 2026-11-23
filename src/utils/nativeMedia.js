@@ -25,6 +25,15 @@ let lastSignature = ''
 let lastPushAt = 0
 
 /**
+ * 原子岛（vivo 原子通知）开关：由歌词页设置面板写入 localStorage，
+ * 原生侧根据它决定要不要给通知挂 notification.superx.* 扩展字段。
+ * 默认开启：非 vivo 机型原生会自行忽略扩展字段，开了也没有副作用。
+ */
+export function superxEnabled() {
+  return localStorage.getItem('lyricsSuperx') !== 'off'
+}
+
+/**
  * 推送播放状态到原生通知栏。
  * @param {object} s
  * @param {string} s.title    歌名
@@ -33,6 +42,7 @@ let lastPushAt = 0
  * @param {string} s.cover    封面绝对地址（http/https，原生负责下载）
  * @param {boolean} s.playing 是否正在播放
  * @param {number} s.position 当前进度（秒）
+ * @param {number} s.duration 总时长（秒，可缺省；metadata 未就绪时为 NaN/Infinity，原生按未知处理）
  */
 export function nativeUpdateState(s) {
   const p = plugin()
@@ -46,8 +56,12 @@ export function nativeUpdateState(s) {
   const title = s.title || ''
   const artist = s.artist || ''
   const album = s.album || ''
+  // 时长只有正有限值才有意义；NaN/Infinity 传过去会让系统显示离谱总时长
+  const duration = Number.isFinite(s.duration) && s.duration > 0 ? s.duration : 0
+  // 原子岛开关纳入签名：用户在设置面板里切换后要立刻生效，不能等节流窗口
+  const superx = superxEnabled()
   // 签名不含进度：播放中进度每秒变化，纳入会导致通知每秒重建
-  const signature = `${title}|${artist}|${album}|${cover}|${playing}`
+  const signature = `${title}|${artist}|${album}|${cover}|${playing}|${duration}|${superx}`
   const now = Date.now()
   const keyChanged = signature !== lastSignature
   // 节流：内容未变时最多每 15 秒同步一次进度（用于锁屏/系统面板的时间位置），内容变了立刻推
@@ -55,7 +69,16 @@ export function nativeUpdateState(s) {
   lastSignature = signature
   lastPushAt = now
   // 插件方法返回 Promise，失败（如旧版 APK 无此插件）不影响网页播放
-  p.updateState({ title, artist, album, cover, playing, position: Number(s.position) || 0 }).catch(() => {})
+  p.updateState({
+    title,
+    artist,
+    album,
+    cover,
+    playing,
+    position: Number(s.position) || 0,
+    duration,
+    superxEnabled: superx
+  }).catch(() => {})
 }
 
 /**

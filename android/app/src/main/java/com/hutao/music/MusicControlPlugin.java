@@ -45,14 +45,18 @@ public class MusicControlPlugin extends Plugin {
 
     /**
      * 推送播放状态并刷新通知栏控制条（同时确保前台服务已启动）。
-     * 参数：title / artist / album / cover（http(s) 绝对地址）/ playing（布尔）/ position（秒）。
+     * 参数：title / artist / album / cover（http(s) 绝对地址）/ playing（布尔）/ position（秒）
+     *      / duration（秒，1.1.0 新增：用于系统媒体面板与原子岛的总时长）
+     *      / superxEnabled（布尔，1.1.0 新增：vivo 原子岛开关，缺省视为开）。
+     * 新增参数都可选：旧版网页不传时按保守默认值处理，不会抛异常。
      */
     @PluginMethod
     public void updateState(PluginCall call) {
         try {
             MediaPlaybackService.pushState(getContext(),
                     str(call, "title"), str(call, "artist"), str(call, "album"),
-                    str(call, "cover"), bool(call, "playing"), secondsToMs(call));
+                    str(call, "cover"), bool(call, "playing"), secondsToMs(call),
+                    secondsOf(call, "duration"), boolDefaultTrue(call, "superxEnabled"));
             call.resolve(new JSObject());
         } catch (Exception e) {
             call.reject("updateState failed: " + e.getMessage());
@@ -84,6 +88,23 @@ public class MusicControlPlugin extends Plugin {
     private static long secondsToMs(PluginCall call) {
         Double v = call.getDouble("position", 0d);
         return v == null ? 0L : (long) (v * 1000L);
+    }
+
+    /**
+     * 读取「时长」类参数（单位秒）并转毫秒。
+     * 网页在拿到 metadata 前 audio.duration 是 Infinity/NaN，
+     * 直接强转会变成 Long.MAX_VALUE 让系统显示离谱总时长，这里统一过滤为 0（未知）。
+     */
+    private static long secondsOf(PluginCall call, String key) {
+        Double v = call.getDouble(key, 0d);
+        if (v == null || v.isNaN() || v.isInfinite() || v <= 0) return 0L;
+        return (long) (v * 1000L);
+    }
+
+    /** 缺省为 true 的布尔开关：前端不传时保持默认开启的行为 */
+    private static boolean boolDefaultTrue(PluginCall call, String key) {
+        Boolean v = call.getBoolean(key, Boolean.TRUE);
+        return v == null || v;
     }
 
     /**

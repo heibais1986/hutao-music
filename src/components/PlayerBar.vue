@@ -603,7 +603,10 @@ function pushNativeState() {
     album: song ? song.album || '胡桃音悦' : '',
     cover: song && song.cover ? toAbsolute(song.cover) : '',
     playing: store.isPlaying,
-    position: audio ? audio.currentTime : 0
+    position: audio ? audio.currentTime : 0,
+    // 总时长（秒）：原生用它填 MediaMetadata 的 DURATION，锁屏进度条与 vivo 原子岛才能显示总时长
+    // store.duration 来自 audio.duration，metadata 未就绪时是 NaN/Infinity，由 nativeMedia 过滤
+    duration: store.duration
   })
 }
 
@@ -633,8 +636,11 @@ function setupNativeMedia() {
     // 命令落地后立即同步一次状态，保证通知栏按钮图标与实际播放一致
     pushNativeState()
   })
-  // 切歌/播放暂停都是关键状态变化，立即刷新通知（进度由 timeupdate 顺带低频同步）
-  watch(() => [store.currentSong, store.isPlaying], pushNativeState)
+  // 切歌/播放暂停/时长就绪都是关键状态变化，立即刷新通知（进度由 timeupdate 顺带低频同步）
+  // duration 入 watch：audio loadedmetadata 后原生才拿得到总时长，锁屏进度条与原子岛需要它
+  watch(() => [store.currentSong, store.isPlaying, store.duration], pushNativeState)
+  // 歌词页设置面板切换「原子岛」开关后广播该事件：开关值已进入推送签名，立即重推即可生效
+  window.addEventListener('hutao-native-refresh', pushNativeState)
   pushNativeState()
 }
 
@@ -956,6 +962,8 @@ onUnmounted(() => {
   if (unregisterMiniSpec) unregisterMiniSpec()
   // 移除原生播控命令入口，避免残留回调引用已销毁组件
   unregisterNativeMediaCommands()
+  // 成对移除「原子岛开关变更」监听（pushNativeState 是组件内稳定引用，可直接移除）
+  window.removeEventListener('hutao-native-refresh', pushNativeState)
   document.removeEventListener('click', onDocClick)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   document.removeEventListener('mousemove', onDragMove)

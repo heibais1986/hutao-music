@@ -3,6 +3,7 @@
 
     <application
         android:allowBackup="true"
+        android:appCategory="audio"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -21,6 +22,15 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- 声明为「音乐类应用入口」：系统媒体中心/OriginOS 据此把本应用识别为播放器，
+                 才会把 MediaStyle 通知渲染进锁屏播放控件并提供原子岛等播放器专属触点。
+                 两个 intent-filter 都指向同一个 MainActivity，启动器按 Activity 去重，
+                 不会因此多出第二个桌面图标。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.APP_MUSIC" />
             </intent-filter>
 
         </activity>

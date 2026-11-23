@@ -108,6 +108,16 @@
               </button>
             </div>
           </div>
+          <!-- 原子岛开关：仅 vivo/OriginOS 生效，在挖孔处的原子岛显示当前歌曲与律动动画；
+               其他机型原生侧会直接忽略扩展字段，开关不会有任何副作用 -->
+          <div class="ms-group">
+            <div class="ms-label">原子岛（vivo）</div>
+            <div class="ms-options">
+              <button class="ms-option" :class="{ active: showSuperx }" @click="toggleSuperx">
+                {{ showSuperx ? '开' : '关' }}
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </transition>
@@ -135,6 +145,8 @@ const playerStyle = ref(localStorage.getItem('lyricsPlayerStyle') || 'vinyl')
 const coverBroken = ref(false)
 // LED环形频谱开关，持久化到本地
 const showSpectrum = ref(localStorage.getItem('lyricsSpectrum') !== 'off')
+// vivo 原子岛开关，持久化到本地：默认开（非 vivo 机型原生会自行忽略扩展字段）
+const showSuperx = ref(localStorage.getItem('lyricsSuperx') !== 'off')
 // 手机端播放器设置面板展开状态（仅手机端通过齿轮按钮打开）
 const mobileSettingsOpen = ref(false)
 // 翻页动画状态：null / 'exit-up' / 'exit-down' / 'enter'
@@ -156,6 +168,14 @@ function toggleSpectrum() {
     unregisterRingSpec()
     unregisterRingSpec = null
   }
+}
+
+// 切换并保存原子岛开关：写入本地后立即通知播放条重推一次原生状态，
+// 让用户关掉岛时能马上收起（原生侧收到 operation=2 会结束原子通知）
+function toggleSuperx() {
+  showSuperx.value = !showSuperx.value
+  localStorage.setItem('lyricsSuperx', showSuperx.value ? 'on' : 'off')
+  window.dispatchEvent(new Event('hutao-native-refresh'))
 }
 
 // 封面加载失败或换歌后重置失败标记
