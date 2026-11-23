@@ -117,6 +117,10 @@
                 {{ showSuperx ? '开' : '关' }}
               </button>
             </div>
+            <!-- 【1.1.1 文案修正】1.1.0 描述过于绝对：vivo 原子通知协议要求应用在白名单内，
+                 未收录的第三方应用即使按官方字段下发也可能不出岛（用户 X100 Pro 实测未显示）。
+                 这里如实说明它可能不生效，避免用户以为是 bug；其他机型行为不变，仍无任何副作用。 -->
+            <div class="ms-hint">仅在 vivo/OriginOS 生效。该能力由系统控制，未收录的应用可能不显示。</div>
           </div>
         </div>
       </div>
@@ -866,6 +870,9 @@ watch(ringSpecRef, (el) => {
   .ms-group { margin-bottom: 14px; }
   .ms-label { font-size: 12px; color: var(--text-muted); margin-bottom: 8px; }
   .ms-options { display: flex; gap: 8px; flex-wrap: wrap; }
+  /* 【1.1.1 新增】原子岛下方的说明文字：手机端设置面板专用（样式只在本媒体查询内生效），
+     字号比 ms-label 略小、颜色更淡，避免抢开关的视觉重点 */
+  .ms-hint { margin-top: 6px; font-size: 11px; line-height: 1.5; color: var(--text-muted); }
   .ms-option {
     display: flex;
     align-items: center;

@@ -1,6 +1,6 @@
 {
-  "version": "1.1.0",
-  "apkFile": "胡桃音悦-1.1.0.apk",
+  "version": "1.1.1",
+  "apkFile": "胡桃音悦-1.1.1.apk",
   "apkFileFixed": "胡桃音悦.apk",
-  "notes": "vivo/OriginOS 原子岛支持：播放时在灵动岛位置显示歌曲与律动动画，歌词页设置面板可开关；同时补齐歌曲总时长，锁屏与系统媒体面板可显示进度。"
+  "notes": "修复切歌后通知栏/状态栏仍显示上一首歌名的问题（改用 NotificationManager.notify 刷新正文）。vivo 原子岛改为独立通知通道重试下发，部分机型或未获得 vivo 白名单的应用仍可能不显示。"
 }

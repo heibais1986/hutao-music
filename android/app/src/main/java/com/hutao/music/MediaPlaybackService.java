@@ -69,41 +69,42 @@ public class MediaPlaybackService extends Service {
     // 协议要求：把 notification.superx.* 系列字段作为 Bundle extras 挂在「普通通知」上，
     // 再用 NotificationManager.notify 发出即可，不需要额外的系统库或依赖。
     // 系统若识别就渲染成原子岛/胶囊/大卡，不识别则只当普通通知显示 —— 因此零风险回退。
-    // 关键实现选择（参考 MeloX / AMI 社区实践）：扩展字段挂在已有的 MediaStyle 通知上，
-    // 不另开一个通知 ID，避免用户看到两条播放通知。
+    // 【1.1.1 修正】1.1.0 把扩展字段挂在已有的 MediaStyle 通知上，用户 X100 Pro 上没出岛；
+    // 现改为独立通知（专用 ID + 专用渠道），与社区实测可用的 MeloX 实现同形态，见下面的常量。
     private static final String SUPERX_TAG = "VIVO_SUPERX_TAG"; // 官方约定的固定 tag，用于精确取消
+
+    // 原子通知的专用渠道与专用 ID：
+    // MeloX 的 VivoAtomicIslandBridge 用的就是「专用 ID + IMPORTANCE_HIGH 渠道 + 普通 notify」；
+    // 而 CATEGORY_TRANSPORT 的媒体通知 extras 会被系统媒体 UI 接管，superx 字段很可能被忽略，
+    // 这正好解释了 1.1.0 在用户 X100 Pro 上「原子岛没显示」。
+    // 独立 ID 只在 vivo 且开关打开时才会发出，非 vivo 用户完全看不到第二条通知。
+    private static final String SUPERX_CHANNEL_ID = "vivo_superx";
+    private static final int SUPERX_NOTIFICATION_ID = 1002;
+    // 结束态通知的自动消失时间：官方 op=2 后仍会短暂驻留，5 秒兜底清掉
+    private static final long SUPERX_END_TIMEOUT_MS = 5000L;
+    // 存活上限 8 小时（vivo 侧超时自动收起），与 MeloX 实现一致
+    private static final long SUPERX_MAX_DURATION_MS = 8 * 60 * 60 * 1000L;
     private static final String K_OP        = "notification.superx.operation"; // 0创建 1更新 2结束
     private static final String K_SHOW      = "notification.superx.showNotify"; // 失败时是否回退普通通知
     private static final String K_TEMPLATE  = "notification.superx.template"; // 大卡/小卡模板类型
     private static final String K_BASE      = "notification.superx.baseInfos";
-    // infos 是「强调模板(template=1)」专用的扩展区；我们用基础模板(4)，
-    // 只填 baseInfos，故这里保留常量作为协议说明，不再下发该字段
-    private static final String K_INFOS     = "notification.superx.infos";
-    private static final String K_SHORT     = "notification.superx.shortInfos";
     private static final String K_CAPSULE   = "notification.superx.capsule";
     private static final String K_ISLAND    = "notification.superx.island";
     private static final String K_CLICK     = "notification.superx.clickResp";
     private static final String K_SCENE     = "notification.superx.scene";
-    private static final String K_DISPLAYS  = "notification.superx.displays";
     private static final String K_SOUND     = "notification.superx.sound"; // 官方默认 true 会响铃，必须显式关掉
     private static final String K_KEEP      = "notification.superx.keepDuration";
     private static final String K_SEQ       = "notification.superx.changedRecord"; // 更新序号，旧序号会被系统丢弃
 
     // 子 Bundle 内部字段名：文档 2.4/2.2/2.3 章节里这些键是「带完整前缀的点号名」，
-    // 必须原样使用（baseInfos/shortInfos/capsule 前缀为 notification.superx.，
+    // 必须原样使用（baseInfos/capsule 前缀为 notification.superx.，
     // 而原子岛字段前缀是 island.superx.，文档原文如此，照抄最安全）
     private static final String KI_BASE_ICON    = "notification.superx.baseInfos.icon";
     private static final String KI_BASE_TITLE   = "notification.superx.baseInfos.title";
     private static final String KI_BASE_CONTENT = "notification.superx.baseInfos.content";
-    private static final String KI_BASE_SUBINFO = "notification.superx.baseInfos.subInfo"; // 1=文本
-    private static final String KI_BASE_SUBTEXT = "notification.superx.baseInfos.subText";
     private static final String KI_CAP_STATE    = "notification.superx.capsule.state"; // 1=展示
     private static final String KI_CAP_ICON     = "notification.superx.capsule.icon";
     private static final String KI_CAP_CONTENT  = "notification.superx.capsule.content";
-    private static final String KI_SHORT_IMAGE  = "notification.superx.shortInfos.image";
-    private static final String KI_SHORT_CLICK  = "notification.superx.shortInfos.imageClickResp";
-    private static final String KI_SHORT_DESC   = "notification.superx.shortInfos.describeShort";
-    private static final String KI_SHORT_CORE   = "notification.superx.shortInfos.coreInfoShort";
     private static final String KI_ISL_LEFT_TPL = "island.superx.leftTemplate"; // 1=图片+文本
     private static final String KI_ISL_LEFT_INF = "island.superx.leftInfo";
     private static final String KI_ISL_RIGHT_TPL = "island.superx.rightTemplate"; // 1=律动动画
@@ -122,10 +123,8 @@ public class MediaPlaybackService extends Service {
     // 系统不认识的 scene 只是不渲染岛，普通通知不受影响，因此这里保留音乐语义。
     private static final String SUPERX_SCENE = "MUSIC_PLAYBACK";
 
-    // 触点位掩码：0x001 通知 + 0x100 状态栏（原子岛/胶囊所在触点）。
-    // 不开锁屏：锁屏已有系统 MediaStyle 播放控件，再叠一张原子卡会重复；
-    // 也不开桌面组件/熄屏/魔盒/小v建议，避免越界展示被系统判定异常
-    private static final int SUPERX_DISPLAYS = 0x001 | 0x100;
+    // 【1.1.1】不再下发 displays（触点位掩码）：1.1.0 限定 0x001 通知 + 0x100 状态栏，
+    // 若该机型对岛/胶囊的触点定义与假设不同，反而会把它屏蔽掉；省略该字段由系统按默认全触点渲染更稳
 
     // 律动动画配色：主色用品牌粉，辅色用近白，与网页播放器一致
     private static final int WAVE_MAIN_COLOR = 0xFFEC4899;
@@ -155,9 +154,11 @@ public class MediaPlaybackService extends Service {
 
     // 原子通知生命周期状态：superxOperation 为 2 表示已发出「结束」，下次内容变化重新算创建
     private int superxOperation = -1; // -1 = 本进程尚未发过原子通知
-    private String superxSignature = ""; // 上一次发出的内容签名（不含进度）
+    private String superxSignature = ""; // 上一次发出的歌曲标识（歌名|歌手，不含进度）
     private long superxChangedRecord = 0; // 递增序号，配合 changedRecord 丢弃乱序更新
     private long superxLastPushAt = 0;
+    // 上一次下发时的播放/暂停态：节流期内只要这个值变了就必须立刻重发（岛上的律动动画要跟着停/动）
+    private boolean superxLastPlaying = false;
     // 是否已向系统注册过原子通知：决定本次该发 operation=0 还是 1
     private boolean superxActive = false;
 
@@ -165,7 +166,9 @@ public class MediaPlaybackService extends Service {
     private final ExecutorService coverExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Bitmap coverBitmap;
-    private String coverLoadedUrl; // 已完成（成功或失败）的封面地址，避免同一地址反复重试
+    // 初值给空串而不是 null：loadCoverAsync 里会直接读它判断「当前是否已是无封面状态」，
+    // 为 null 时切到无封面歌曲会空指针
+    private String coverLoadedUrl = "";
 
     @Override
     public void onCreate() {
@@ -183,6 +186,25 @@ public class MediaPlaybackService extends Service {
             channel.setDescription("显示正在播放与播控按钮");
             channel.setShowBadge(false);
             notificationManager.createNotificationChannel(channel);
+
+            // 【1.1.1 新增】原子通知专用渠道。
+            // MeloX 实测能出岛的实现用的是「独立 ID + IMPORTANCE_HIGH 渠道」，
+            // 而不是挂在低优先级的 MediaStyle 前台通知上：vivo 的 superx 解析只在
+            // 「系统真正把它当原子通知处理」的那条通知上生效，IMPORTANCE_MIN/LOW 的通知
+            // 会被静默收纳进通知栏而不走原子流程。
+            // 只在 vivo/iQOO 上创建：非 vivo 用户永远不会调用 postSuperx，
+            // 少建一条渠道就不会在他们的「通知管理」里留下一条用不上的入口。
+            if (isVivoRom()) {
+                NotificationChannel superxChannel = new NotificationChannel(
+                        SUPERX_CHANNEL_ID, "正在播放（原子岛）", NotificationManager.IMPORTANCE_HIGH);
+                superxChannel.setDescription("vivo 原子岛 / 状态栏胶囊展示，不响铃、不震动");
+                superxChannel.setSound(null, null); // 不响铃：音乐本身正在播放
+                superxChannel.enableVibration(false);
+                superxChannel.enableLights(false);
+                superxChannel.setShowBadge(false);
+                superxChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                notificationManager.createNotificationChannel(superxChannel);
+            }
         }
 
         setupMediaSession();
@@ -249,13 +271,27 @@ public class MediaPlaybackService extends Service {
         updateWakeLock();
         syncSessionState();
         loadCoverAsync(sCover);
+        // MediaStyle 通知构建一次即可，下面的 notifyNow 直接复用同一对象（避免二次构建）
+        final Notification notification = buildNotification();
         // startForegroundService 之后必须调用 startForeground，重复调用幂等：
         // 既避免系统 5 秒超时崩溃，也顺带把通知内容更新到最新
-        startForegroundCompat(buildNotification());
+        startForegroundCompat(notification);
+        // 【修复切歌后状态栏/通知仍显示上一首歌名】
+        // 原因：Android 14+（用户 vivo X100 Pro 实测）重复 startForeground 传同 ID 的新通知时，
+        // 系统不保证刷新已显示通知的正文，只保证服务处于前台；真正更新内容的唯一可靠路径
+        // 是 NotificationManager.notify(同 ID)。而原先唯一调用 notifyNow() 的地方在
+        // loadCoverAsync 的成功回调里，封面地址未变（同一歌手多首、或 CDN 图相同）时它直接
+        // return，文字就永远停在上一首。这里对每次 ACTION_STATE 都无条件补发一次。
+        notifyNow(notification);
+        // 【1.1.1】原子通知改由独立通知（ID 1002）承载，必须在 startForeground 之后单独下发；
+        // 它内部有 10 秒节流 + 播放态变化判断，JS 每秒推状态也不会高频重建岛动画。
+        publishSuperx();
         return START_STICKY;
     }
 
-    /** 按 SDK 版本选择带/不带前台服务类型的 startForeground（mediaPlayback 类型要求 API 29+） */
+    /**
+     * 按 SDK 版本选择带/不带前台服务类型的 startForeground（mediaPlayback 类型要求 API 29+）
+     */
     private void startForegroundCompat(Notification notification) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -285,20 +321,15 @@ public class MediaPlaybackService extends Service {
     }
 
     /**
-     * 构建 MediaStyle 通知：歌曲信息 + 封面 + 上一首/播放暂停/下一首，
-     * 并在 vivo 机型上附带原子通知/原子岛扩展字段（同一个通知、同一个 ID，不会变成两条）。
+     * 构建 MediaStyle 通知：歌曲信息 + 封面 + 上一首/播放暂停/下一首。
+     *
+     * 【1.1.1 改动】这里不再携带 vivo 原子通知扩展字段。
+     * 原因：CATEGORY_TRANSPORT + MediaStyle 的通知会被系统的媒体 UI 接管 extras
+     * （供锁屏/系统媒体面板读取媒体信息），superx 字段很可能在这一步被忽略，
+     * 这是 1.1.0 在用户 X100 Pro 上「原子岛没显示」的最可能原因。
+     * 原子通知改由 publishSuperx() 用独立 ID / 独立渠道单独下发（见 MeloX 实测实现）。
      */
     private Notification buildNotification() {
-        // 先算一次原子通知状态：vivo 协议要求扩展字段随普通通知一起 notify，
-        // 因此这里在 build 之前决定本次是「创建 / 更新 / 结束」
-        Bundle superx = null;
-        try {
-            superx = superxExtrasForCurrentState();
-        } catch (Exception ignored) {
-            // 协议字段异常时宁可不显示岛，也绝不影响通知栏播控
-            superx = null;
-        }
-
         Intent openIntent = new Intent(this, MainActivity.class);
         openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent contentIntent = PendingIntent.getActivity(this, 0, openIntent,
@@ -336,10 +367,8 @@ public class MediaPlaybackService extends Service {
                 .setMediaSession(mediaSession == null ? null : mediaSession.getSessionToken())
                 .setShowActionsInCompactView(0, 1, 2)); // 折叠状态下也显示三颗按钮
 
-        // 原子通知扩展字段挂在同一个通知上：非 vivo / 关闭开关时为 null，完全不改动 1.0.9 的行为
-        if (superx != null) {
-            builder.setExtras(superx);
-        }
+        // 【1.1.1】此处原先会 setExtras(superx) 把原子通知字段挂在本通知上，现已移除，
+        // 本通知保持 1.0.9 的纯媒体播控形态，不会因新增字段被系统媒体 UI 拒绝解析
 
         return builder.build();
     }
@@ -347,8 +376,17 @@ public class MediaPlaybackService extends Service {
     /** Notification.Builder 的版本兼容入口（API 26+ 必须带 channel） */
     @SuppressWarnings("deprecation")
     private Notification.Builder newBaseBuilder() {
+        return newBaseBuilder(CHANNEL_ID);
+    }
+
+    /**
+     * 【1.1.1 新增】指定渠道的兼容入口：原子通知要走自己的高优先级渠道（1.1.1 改动原因见类顶部）。
+     * 低于 API 26 没有渠道概念，用无 channel 的构造器，行为与原先一致。
+     */
+    @SuppressWarnings("deprecation")
+    private Notification.Builder newBaseBuilder(String channelId) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            return new Notification.Builder(this, CHANNEL_ID);
+            return new Notification.Builder(this, channelId);
         }
         return new Notification.Builder(this);
     }
@@ -389,19 +427,25 @@ public class MediaPlaybackService extends Service {
 
     /**
      * 构造原子通知 Bundle（官方 3.1 本地创建示例的形态）：
-     * 核心字段 + baseInfos（大卡基础区）+ shortInfos（小卡）+ capsule（状态栏胶囊）+ island（原子岛）。
-     * 采用「基础模板 4」：文档要求 template=4 时 baseInfos.subInfo 必选，这里用 subInfo=1 展示文本。
-     * 原子岛右侧用「律动动画」（rightTemplate=1，不需要传资源），播放/暂停由 waveState 控制，
-     * 正好对应灵动岛式的音频可视化；左侧为应用图标 + 歌名。
+     * 核心字段 + baseInfos（大卡基础区）为「必需集」，capsule（状态栏胶囊）/island（原子岛）
+     * 是加分项：岛区用「律动动画」（rightTemplate=1，不需传资源），waveState 跟随播放/暂停。
+     *
+     * 【1.1.1 相对 1.1.0 的三处调整，依据社区唯一实测能出岛的音乐类实现 MeloX
+     * （VivoAtomicIslandBridge.kt）】
+     * 1) template 由 4（基础模板）改为 2：MeloX 用 2 并配合通知自身的 setProgress 显示进度；
+     *    且不再传 subInfo/subText —— 那两个是模板 4 的必选项，传错模板的字段有整份被拒收的风险；
+     * 2) 不再下发 displays（触点位掩码），让系统按默认全触点渲染；
+     * 3) 承载通知改为独立 ID + 独立高优先级渠道（见 publishSuperx），
+     *    MediaStyle 媒体通知的 extras 会被系统媒体 UI 接管，这是 X100 Pro 上没出岛的最可能原因。
      */
     private Bundle buildSuperxExtras(int operation) {
         Bundle b = new Bundle();
         b.putInt(K_OP, operation);
-        // 失败回退成普通通知：必须 true，本通知本身就是前台服务通知，不能被系统吞掉
+        // 系统不支持时是否回退成普通通知：true 保证字段被忽略时通知栏仍显示「正在播放」，
+        // 用户至少能看到内容而不是凭空多出一条看不见的通知（与 MeloX 实现一致）
         b.putBoolean(K_SHOW, true);
-        b.putInt(K_TEMPLATE, 4); // 基础模板
+        b.putInt(K_TEMPLATE, 2); // 音乐/进度模板
         b.putString(K_SCENE, SUPERX_SCENE);
-        b.putInt(K_DISPLAYS, SUPERX_DISPLAYS);
         // sound 默认 true，会在每次创建时响铃 —— 播放音乐时绝不能再响一次通知音
         b.putBoolean(K_SOUND, false);
         // changedRecord 递增：系统按它丢弃乱序的旧更新
@@ -411,34 +455,30 @@ public class MediaPlaybackService extends Service {
             b.putInt(K_KEEP, SUPERX_KEEP_SECONDS); // 结束即收起，不留存档卡
         }
 
-        // 大卡基础区
+        // 大卡基础区：icon/title/content 三个必选项。
+        // icon 用「播放」图标而不是应用图标：这是 MeloX 实测出岛的写法，
+        // 应用图标在部分 OriginOS 版本会被判为「非合法来源图标」而整份拒收
+        // title/content 用兜底文案（与通知本体一致）：结束态可能已切到无歌曲，
+        // 必选项为空会被系统判为非法数据、整份 extras 被丢弃
+        String baseTitle = sTitle.isEmpty() ? "胡桃音悦" : sTitle;
+        String baseContent = sArtist.isEmpty() ? "正在播放" : sArtist;
         Bundle base = new Bundle();
-        base.putParcelable(KI_BASE_ICON, appIcon());
-        base.putCharSequence(KI_BASE_TITLE, sTitle);
-        base.putCharSequence(KI_BASE_CONTENT, sArtist.isEmpty() ? "胡桃音悦" : sArtist);
-        base.putInt(KI_BASE_SUBINFO, 1); // 文本辅助区
-        base.putCharSequence(KI_BASE_SUBTEXT, superxSubText());
+        base.putParcelable(KI_BASE_ICON, playStateIcon());
+        base.putCharSequence(KI_BASE_TITLE, baseTitle);
+        base.putCharSequence(KI_BASE_CONTENT, baseContent);
         b.putBundle(K_BASE, base);
-
-        // 小卡 / OriginB 锁屏：image 与 imageClickResp 是必选项，用封面（无封面回退应用图标）
-        Bundle shortB = new Bundle();
-        shortB.putParcelable(KI_SHORT_IMAGE, coverIcon());
-        shortB.putParcelable(KI_SHORT_CLICK, contentPendingIntent());
-        shortB.putCharSequence(KI_SHORT_DESC, sArtist.isEmpty() ? "胡桃音悦" : sArtist);
-        shortB.putCharSequence(KI_SHORT_CORE, sTitle);
-        b.putBundle(K_SHORT, shortB);
 
         // 状态栏胶囊（不支持岛的设备取这里作为触点）
         Bundle cap = new Bundle();
         cap.putInt(KI_CAP_STATE, 1);
         cap.putParcelable(KI_CAP_ICON, appIcon());
-        cap.putCharSequence(KI_CAP_CONTENT, sTitle);
+        cap.putCharSequence(KI_CAP_CONTENT, baseTitle);
         b.putBundle(K_CAPSULE, cap);
 
         // 原子岛（支持岛的设备取这里作为触点）
         Bundle left = new Bundle();
         left.putParcelable(KI_LEFT_ICON, appIcon());
-        left.putCharSequence(KI_LEFT_CONTENT, sTitle);
+        left.putCharSequence(KI_LEFT_CONTENT, baseTitle);
 
         Bundle right = new Bundle();
         // 律动颜色：ArrayList<Integer>，第一个主色、第二个辅色
@@ -459,44 +499,119 @@ public class MediaPlaybackService extends Service {
         return b;
     }
 
-    /** 大卡辅助文本：暂停状态 + 时长/进度提示，岛收起后小卡也能看出当前状态 */
-    private String superxSubText() {
-        if (!sPlaying) return "已暂停";
-        if (sDurationMs > 0 && sPositionMs > 0) {
-            return fmtTime(sPositionMs) + " / " + fmtTime(sDurationMs);
+    /**
+     * 【1.1.1 新增】把原子通知作为独立的一条通知下发（ID 1002，渠道 vivo_superx）。
+     *
+     * 逻辑（与 MeloX 的 VivoAtomicIslandBridge 一致）：
+     * 1) 不需要展示（非 vivo / 开关关闭 / 无歌曲）而此前展示过 → 补发一次 operation=2 结束并取消；
+     * 2) 内容签名 = 歌名|歌手|封面是否到位。秒级进度不进签名：岛与卡片只表达
+     *    「在放哪首 + 律动状态」，把进度算进去会让系统每秒重建原子通知、动画反复从头开始；
+     *    进度改由通知自身 setProgress 在每次实际下发时带上（节流到 10 秒一次）；
+     * 3) 同一首歌第一次下发用 operation=0（创建），之后用 operation=1（更新）；
+     *    vivo 侧只在「同 ID + 0/1」的组合下把岛平滑更新，连续 0 会被判重复创建而丢弃；
+     * 4) 播放/暂停变化必须立刻突破节流重发 —— 岛上的律动动画停/动是用户判断播放态的依据。
+     */
+    private void publishSuperx() {
+        // 非 vivo/iQOO 直接返回：这条路径在播放期间每秒都会被调用一次，
+        // 提前短路可避免无意义的通知 cancel/构建 IPC；渠道本身也只在该厂商下创建
+        if (!isVivoRom()) return;
+        // 只在 vivo 且前台通知已建立后执行：服务尚未进入前台时提前发通知没有意义
+        if (notificationManager == null || !foregroundStarted) return;
+        try {
+            if (!superxWanted()) {
+                endSuperxQuietly();
+                return;
+            }
+
+            String songKey = sTitle + "|" + sArtist;
+            // 封面参与签名：封面是异步下载的，到位前后各下发一次，
+            // 否则卡片上永远停留在应用图标（首帧出岛时封面常常还没下载好）
+            String contentKey = songKey + "|" + (coverBitmap != null ? "art" : "noart");
+            long now = System.currentTimeMillis();
+            boolean sameContent = contentKey.equals(superxSignature) && superxActive;
+            boolean sameWave = sPlaying == superxLastPlaying;
+            if (sameContent && sameWave && now - superxLastPushAt < SUPERX_MIN_INTERVAL_MS) {
+                return; // 节流窗口内内容无变化，不打扰系统
+            }
+
+            int operation = sameContent ? 1 : 0;
+            superxSignature = contentKey;
+            superxOperation = operation;
+            superxLastPlaying = sPlaying;
+            superxLastPushAt = now;
+            superxChangedRecord++;
+            superxActive = true;
+            postSuperxNotification(operation);
+        } catch (Exception ignored) {
+            // 协议字段或通知构建异常都不该影响播放与播控通知
         }
-        return "正在播放";
     }
 
-    /** 毫秒转 mm:ss（超过一小时显示 hh:mm:ss），与网页时间展示一致 */
-    private static String fmtTime(long ms) {
-        long total = ms / 1000;
-        long h = total / 3600;
-        long m = (total % 3600) / 60;
-        long s = total % 60;
-        if (h > 0) return String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s);
-        return String.format(Locale.ROOT, "%02d:%02d", m, s);
+    /**
+     * 真正下发原子通知。operation=2 时通知 5 秒后自动消失（兜底），创建/更新时最长存活 8 小时。
+     * 静默策略：渠道本身无声音 + 无震动（见 onCreate）负责 API 26+；
+     * API 24/25 没有渠道概念，再补一次 setSound(null)。
+     * Builder.setSound 自 API 26 起被标记废弃（声音改由渠道控制），所以只在低版本调用，
+     * 高版本上这条通知彻底由渠道决定，不会再响铃。
+     */
+    @SuppressWarnings("deprecation")
+    private void postSuperxNotification(int operation) {
+        // 结束态可能没有歌曲信息（服务销毁 / 切到无歌曲），给兜底文案，
+        // 否则原子通知的必选 title 为空会被 vivo 侧直接判为非法数据而丢弃整份 extras
+        String title = sTitle.isEmpty() ? "胡桃音悦" : sTitle;
+        String artist = sArtist.isEmpty() ? "正在播放" : sArtist;
+
+        Notification.Builder builder = newBaseBuilder(SUPERX_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_media_play)
+                .setContentTitle(title)
+                .setContentText(artist)
+                .setContentIntent(contentPendingIntent())
+                // 播放中固定住（防止误滑导致岛消失），暂停/结束时允许清除
+                .setOngoing(operation != 2 && sPlaying)
+                .setLocalOnly(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setColor(ACCENT_COLOR);
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            builder.setSound((android.net.Uri) null); // 老系统：显式去掉提示音
+        }
+
+        // 【兼容】setTimeoutAfter 是 API 26 才有的方法（javap 已确认），本项目 minSdk 24，
+        // 低于 26 时不调用即可：vivo 上能出原子通知的机型都是 Android 10+，
+        // 老设备上这条通知靠正常清除流程收尾，不会长期残留
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setTimeoutAfter(operation == 2 ? SUPERX_END_TIMEOUT_MS : SUPERX_MAX_DURATION_MS);
+        }
+
+        // 进度：模板 2 从通知自身读取，100 分制便于系统按比例绘制
+        int percent = 0;
+        if (sDurationMs > 0 && sPositionMs >= 0) {
+            percent = (int) Math.min(100, Math.max(0, sPositionMs * 100 / sDurationMs));
+        }
+        builder.setProgress(100, percent, false);
+
+        if (coverBitmap != null) {
+            builder.setLargeIcon(coverBitmap);
+        }
+
+        builder.setExtras(buildSuperxExtras(operation));
+        notificationManager.notify(SUPERX_TAG, SUPERX_NOTIFICATION_ID, builder.build());
     }
 
-    /** 应用图标：岛/胶囊/大卡都用它作为来源标识 */
+    /** 大卡/岛来源图标：播放态与非播放态用不同图标，与 MeloX 实测出岛的写法保持一致 */
+    private Icon playStateIcon() {
+        return Icon.createWithResource(this,
+                sPlaying ? R.drawable.ic_media_pause : R.drawable.ic_media_play);
+    }
+
+    /** 应用图标：岛/胶囊都用它作为来源标识 */
     private Icon appIcon() {
         return Icon.createWithResource(this, R.mipmap.ic_launcher);
     }
 
-    /** 原子岛小卡图：优先已下载的封面（与通知 largeIcon 同一份，不再额外请求网络），否则应用图标 */
-    private Icon coverIcon() {
-        Bitmap bmp = coverBitmap;
-        if (bmp != null && !bmp.isRecycled()) {
-            try {
-                return Icon.createWithBitmap(bmp);
-            } catch (Exception ignored) {
-                // 极端情况（bitmap 已被系统回收）回退应用图标
-            }
-        }
-        return appIcon();
-    }
-
-    /** 点击岛/卡/胶囊统一回主界面（与通知 contentIntent 同 requestCode，复用同一 PendingIntent） */
+    /** 点击岛/卡/胶囊统一回主界面（与通知 contentIntent 不同 requestCode，避免互相覆盖） */
     private PendingIntent contentPendingIntent() {
         Intent openIntent = new Intent(this, MainActivity.class);
         openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -505,62 +620,27 @@ public class MediaPlaybackService extends Service {
     }
 
     /**
-     * 把原子通知生命周期推进到最新状态，返回应挂在通知上的 extras（不需要携带时返回 null）。
+     * 【1.1.1 改动】收起原子通知（服务销毁、关闭开关、切到无歌曲时调用）。
      *
-     * 逻辑：
-     * 1) 内容签名 = 歌名|歌手|播放状态（不含进度，避免每秒重建岛动画）；
-     * 2) 签名未变且距上次推送不足 SUPERX_MIN_INTERVAL_MS → 返回上一次的 extras，operation 固定为 1（更新），
-     *    让 MediaStyle 通知照常刷新，但不再打扰系统；
-     * 3) 未注册过（superxActive=false）→ operation=0 创建；已注册 → operation=1 更新；
-     * 4) 不需要展示（关开关/切到无歌曲/非 vivo）而此前注册过 → operation=2 结束一次。
-     */
-    private Bundle superxExtrasForCurrentState() {
-        if (!superxWanted()) {
-            if (!superxActive) return null;
-            // 此前展示过：发一次「结束」把它收起，随后状态复位
-            superxActive = false;
-            superxOperation = 2;
-            superxChangedRecord++;
-            superxSignature = "";
-            superxLastPushAt = 0;
-            return buildSuperxExtras(2);
-        }
-
-        String signature = sTitle + "|" + sArtist + "|" + sPlaying;
-        long now = System.currentTimeMillis();
-        if (superxActive && signature.equals(superxSignature)
-                && now - superxLastPushAt < SUPERX_MIN_INTERVAL_MS
-                && superxOperation == 1) {
-            // 10 秒内内容没变化：沿用「更新」标记即可，通知本身仍会重建（按钮/进度需要）
-            return buildSuperxExtras(1);
-        }
-
-        int operation = superxActive ? 1 : 0;
-        superxActive = true;
-        superxOperation = operation;
-        superxSignature = signature;
-        superxLastPushAt = now;
-        superxChangedRecord++;
-        return buildSuperxExtras(operation);
-    }
-
-    /**
-     * 服务销毁时收起原子岛/胶囊。
-     * 官方文档给的结束路径有两条：operation=2 再 notify，或 cancel("VIVO_SUPERX_TAG", id)。
-     * 这里两条都走但都不再新建通知：
-     * - 我们的原子扩展一直挂在同一条前台通知上，通知被移除时岛随之消失（销毁阶段再发一条
-     *   新通知会在通知栏留下「已停止播放」的残留，故不做）；
-     * - 补一次带 SUPERX_TAG 的 cancel 覆盖「系统按 tag 记录原子通知」的情况，
-     *   id 相同、tag 不匹配时该调用无副作用。
+     * 顺序照抄 MeloX 的 clear()：先无条件 cancel 专用 ID，再补发一次 operation=2 的通知。
+     * 原因是进程被杀/服务重启后，系统侧仍可能记录着旧的原子通知，
+     * 只 cancel 不一定清掉岛；先清再发「结束」，结束通知自身有 5 秒 timeoutAfter 兜底，
+     * 不会在通知栏长期残留。整个方法都在 try/catch 内，收尾失败不影响进程退出。
      */
     private void endSuperxQuietly() {
+        boolean wasActive = superxActive;
         superxActive = false;
         superxOperation = -1;
         superxSignature = "";
         superxLastPushAt = 0;
         if (notificationManager == null) return;
         try {
-            notificationManager.cancel(SUPERX_TAG, NOTIFICATION_ID);
+            notificationManager.cancel(SUPERX_TAG, SUPERX_NOTIFICATION_ID);
+            // 此前没出过岛就无需发结束通知，避免非播放场景凭空冒出一条
+            if (wasActive) {
+                superxChangedRecord++;
+                postSuperxNotification(2);
+            }
         } catch (Exception ignored) {
             // 收尾阶段任何异常都不该让进程崩溃
         }
@@ -632,9 +712,20 @@ public class MediaPlaybackService extends Service {
 
     /** 服务在运行时收到状态推送以外的刷新需求时，主动更新已显示的通知 */
     private void notifyNow() {
+        notifyNow(null);
+    }
+
+    /**
+     * 主动更新已显示的通知。
+     * @param notification 已构建好的通知；传 null 表示此刻重新构建一次。
+     *                     调用方若刚为同一份状态构建过通知，应把结果传进来：
+     *                     一来省一次构建，二来避免原子通知的 changedRecord 序号被重复递增。
+     */
+    private void notifyNow(Notification notification) {
         if (!foregroundStarted || notificationManager == null) return;
         try {
-            notificationManager.notify(NOTIFICATION_ID, buildNotification());
+            notificationManager.notify(NOTIFICATION_ID,
+                    notification != null ? notification : buildNotification());
         } catch (Exception ignored) {
             // 通知渠道被用户关闭等情况：忽略，不影响播放
         }
@@ -642,12 +733,26 @@ public class MediaPlaybackService extends Service {
 
     /** 后台拉取封面；无论成功失败都记录地址，防止断网时对同一地址反复请求 */
     private void loadCoverAsync(final String coverUrl) {
-        if (coverUrl == null || coverUrl.isEmpty() || coverUrl.equals(coverLoadedUrl)) return;
+        final String url = coverUrl == null ? "" : coverUrl;
+        if (url.isEmpty()) {
+            // 新歌没有封面地址：把上一首的封面清掉，否则通知和锁屏会残留旧专辑图。
+            // 原先这里和「地址未变」共用一个 return，导致无封面歌曲跟在带封面歌曲后面时图片不更新。
+            if (coverLoadedUrl.isEmpty() && coverBitmap == null) return;
+            coverLoadedUrl = "";
+            coverBitmap = null;
+            syncSessionState();
+            notifyNow();
+            // 【1.1.1】封面变化也要刷一次原子通知（卡片上的专辑图来自 largeIcon）。
+            // publishSuperx 内部有节流，同歌曲 10 秒内不会重复出卡。
+            publishSuperx();
+            return;
+        }
+        if (url.equals(coverLoadedUrl)) return;
         coverExecutor.execute(() -> {
             Bitmap bmp = null;
             HttpURLConnection conn = null;
             try {
-                conn = (HttpURLConnection) new URL(coverUrl).openConnection();
+                conn = (HttpURLConnection) new URL(url).openConnection();
                 conn.setConnectTimeout(5000);
                 conn.setReadTimeout(8000);
                 conn.setInstanceFollowRedirects(true);
@@ -665,10 +770,15 @@ public class MediaPlaybackService extends Service {
             }
             final Bitmap result = bmp;
             mainHandler.post(() -> {
-                coverLoadedUrl = coverUrl;
+                // 只有地址仍是请求时那一个才应用结果：切歌很快时，旧请求的回包不能盖掉新歌封面
+                if (!url.equals(sCover)) return;
+                coverLoadedUrl = url;
                 coverBitmap = result; // 失败置 null，切歌时不残留上一首封面
                 syncSessionState();
                 notifyNow();
+                // 【1.1.1】封面下载完成后再刷一次原子通知，让卡片/岛显示正确的专辑图；
+                // 首帧出岛时封面常常还没下载好，没有这一步卡图上会一直是应用图标
+                publishSuperx();
             });
         });
     }
