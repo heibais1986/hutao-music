@@ -108,8 +108,9 @@
               </button>
             </div>
           </div>
-          <!-- 原子岛开关：仅 vivo/OriginOS 生效，在挖孔处的原子岛显示当前歌曲与律动动画；
-               其他机型原生侧会直接忽略扩展字段，开关不会有任何副作用 -->
+          <!-- 原子岛开关：仅 vivo/OriginOS 生效。1.1.2 起默认关闭：
+               X100 Pro 实测本应用未获 vivo 原子通知受理，开启只会在通知栏多一条重复通知而不出岛，
+               故改为显式开启才下发，开关保留以便将来拿到白名单后复用 -->
           <div class="ms-group">
             <div class="ms-label">原子岛（vivo）</div>
             <div class="ms-options">
@@ -117,10 +118,9 @@
                 {{ showSuperx ? '开' : '关' }}
               </button>
             </div>
-            <!-- 【1.1.1 文案修正】1.1.0 描述过于绝对：vivo 原子通知协议要求应用在白名单内，
-                 未收录的第三方应用即使按官方字段下发也可能不出岛（用户 X100 Pro 实测未显示）。
-                 这里如实说明它可能不生效，避免用户以为是 bug；其他机型行为不变，仍无任何副作用。 -->
-            <div class="ms-hint">仅在 vivo/OriginOS 生效。该能力由系统控制，未收录的应用可能不显示。</div>
+            <!-- 【1.1.2 文案修正】明确告知默认关闭的原因与后果：
+                 并非功能失效，而是系统侧未受理该应用；开启反而会带来一条重复通知。 -->
+            <div class="ms-hint">默认关闭。本应用未接入 vivo 原子通知名单，开启通常只会在通知栏多出一条重复通知，不会显示岛。</div>
           </div>
         </div>
       </div>
@@ -149,8 +149,10 @@ const playerStyle = ref(localStorage.getItem('lyricsPlayerStyle') || 'vinyl')
 const coverBroken = ref(false)
 // LED环形频谱开关，持久化到本地
 const showSpectrum = ref(localStorage.getItem('lyricsSpectrum') !== 'off')
-// vivo 原子岛开关，持久化到本地：默认开（非 vivo 机型原生会自行忽略扩展字段）
-const showSuperx = ref(localStorage.getItem('lyricsSuperx') !== 'off')
+// vivo 原子岛开关，持久化到本地：1.1.2 起默认关。
+// 旧逻辑用 !== 'off' 表示默认开，但 X100 Pro 实测本应用未获系统受理，
+// 开启只会多出一条重复通知；改为 === 'on' 后，从未设置过的老用户也会自动关闭。
+const showSuperx = ref(localStorage.getItem('lyricsSuperx') === 'on')
 // 手机端播放器设置面板展开状态（仅手机端通过齿轮按钮打开）
 const mobileSettingsOpen = ref(false)
 // 翻页动画状态：null / 'exit-up' / 'exit-down' / 'enter'

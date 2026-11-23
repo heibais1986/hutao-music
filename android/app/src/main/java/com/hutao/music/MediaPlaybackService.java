@@ -519,7 +519,10 @@ public class MediaPlaybackService extends Service {
         if (notificationManager == null || !foregroundStarted) return;
         try {
             if (!superxWanted()) {
-                endSuperxQuietly();
+                // 【1.1.2 改动】用户关闭开关时传 false：只 cancel，不补发 operation=2。
+                // 因为本应用未获系统受理，那条「结束通知」同样只会以普通通知形式出现在通知栏，
+                // 达不到清岛效果却污染通知栏；服务真正销毁时（onDestroy）才需要补发结束通知兜底。
+                endSuperxQuietly(false);
                 return;
             }
 
@@ -620,24 +623,27 @@ public class MediaPlaybackService extends Service {
     }
 
     /**
-     * 【1.1.1 改动】收起原子通知（服务销毁、关闭开关、切到无歌曲时调用）。
+     * 【1.1.2 改动】收起原子通知（服务销毁、关闭开关、切到无歌曲时调用）。
      *
-     * 顺序照抄 MeloX 的 clear()：先无条件 cancel 专用 ID，再补发一次 operation=2 的通知。
-     * 原因是进程被杀/服务重启后，系统侧仍可能记录着旧的原子通知，
-     * 只 cancel 不一定清掉岛；先清再发「结束」，结束通知自身有 5 秒 timeoutAfter 兜底，
-     * 不会在通知栏长期残留。整个方法都在 try/catch 内，收尾失败不影响进程退出。
+     * @param sendEnd 是否补发 operation=2 结束通知。
+     *                服务销毁时传 true：进程被杀/重启后系统侧可能仍记录旧岛，先 cancel 再补发结束通知兜底；
+     *                用户主动关开关时传 false：本应用未获 vivo 受理，结束通知同样只会是普通通知，
+     *                补发它达不到清岛效果，反而会在通知栏再冒出一条，所以只 cancel。
+     * 整个方法都在 try/catch 内，收尾失败不影响进程退出。
      */
-    private void endSuperxQuietly() {
+    private void endSuperxQuietly(boolean sendEnd) {
         boolean wasActive = superxActive;
         superxActive = false;
         superxOperation = -1;
         superxSignature = "";
         superxLastPushAt = 0;
+        superxLastPlaying = false; // 1.1.2：复位播放态，下次启用时必定重新评估律动动画
         if (notificationManager == null) return;
         try {
             notificationManager.cancel(SUPERX_TAG, SUPERX_NOTIFICATION_ID);
-            // 此前没出过岛就无需发结束通知，避免非播放场景凭空冒出一条
-            if (wasActive) {
+            // 只有确实出过岛、且调用方明确要求兜底时才补发结束通知；
+            // 结束通知自身有 5 秒 timeoutAfter，不会在通知栏长期残留
+            if (sendEnd && wasActive) {
                 superxChangedRecord++;
                 postSuperxNotification(2);
             }
@@ -800,9 +806,11 @@ public class MediaPlaybackService extends Service {
 
     @Override
     public void onDestroy() {
-        // 先收起原子岛/胶囊：服务销毁后系统若继续保留岛，会显示过期歌曲且无法操作
+        // 先收起原子岛/胶囊：服务销毁后系统若继续保留岛，会显示过期歌曲且无法操作。
+        // 1.1.2：这里传 true，销毁时用 operation=2 兜底清掉系统侧可能残留的旧岛；
+        // 用户主动关开关走的是 publishSuperx 里的 false 分支，只 cancel 不补发。
         try {
-            endSuperxQuietly();
+            endSuperxQuietly(true);
         } catch (Exception ignored) {
             // 收尾失败不影响后续释放
         }

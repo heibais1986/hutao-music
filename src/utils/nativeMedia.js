@@ -26,11 +26,16 @@ let lastPushAt = 0
 
 /**
  * 原子岛（vivo 原子通知）开关：由歌词页设置面板写入 localStorage，
- * 原生侧根据它决定要不要给通知挂 notification.superx.* 扩展字段。
- * 默认开启：非 vivo 机型原生会自行忽略扩展字段，开了也没有副作用。
+ * 原生侧根据它决定要不要下发独立原子通知（ID 1002）。
+ *
+ * 【1.1.2 改动】默认由「开」改为「关」：1.1.1 在 X100 Pro 上实测确认，
+ * 本应用包名（com.hutao.music）不在 vivo 原子通知的受理名单内，
+ * 下发后系统不会出岛，只会多显示一条重复的「正在播放」普通通知，污染通知栏。
+ * 因此只有显式写入 'on' 才下发；老用户若此前没手动改过（值为 null）也会自动关闭。
+ * 保留开关是为了将来若拿到 vivo 白名单可重新启用，不删功能代码。
  */
 export function superxEnabled() {
-  return localStorage.getItem('lyricsSuperx') !== 'off'
+  return localStorage.getItem('lyricsSuperx') === 'on'
 }
 
 /**
