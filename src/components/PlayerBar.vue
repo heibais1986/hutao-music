@@ -372,8 +372,14 @@ function seekTo(time) {
 
 const durationSec = computed(() => {
   if (!store.currentSong) return 0
-  const parts = store.currentSong.duration.split(':')
-  return parseInt(parts[0]) * 60 + parseInt(parts[1])
+  // 恢复出的歌曲可能缺少 duration 字符串，优先用元数据时长，避免渲染期 split 抛错。
+  const raw = store.currentSong.duration
+  if (typeof raw === 'string' && raw.includes(':')) {
+    const parts = raw.split(':')
+    const sec = parseInt(parts[0]) * 60 + parseInt(parts[1])
+    if (Number.isFinite(sec) && sec > 0) return sec
+  }
+  return Number.isFinite(store.duration) && store.duration > 0 ? store.duration : 0
 })
 
 const progressPercent = computed(() => {
@@ -397,6 +403,8 @@ const playFailedToast = ref(false)
 let playFailedTimer = null
 let audio = null
 let unregisterMiniSpec = null
+// 进度落盘节流：timeupdate 约每秒 4 次，不必每次都写 localStorage。
+let lastPersistAt = 0
 
 // 拿不到真实音频时：提示"无法获取"，2 秒后自动跳下一首
 function showPlayFailed() {
@@ -463,8 +471,12 @@ function initAudio() {
   audio.addEventListener('loadedmetadata', () => {
     store.duration = audio.duration
   })
-  // 后台回来时若状态是播放中但音频暂停（如后台切歌被系统打断/拒绝），自动恢复
+  // 后台回来时若状态是播放中但音频暂停/失效，自动恢复或重新取址。
   document.addEventListener('visibilitychange', onVisibilityChange)
+  // pagehide/beforeunload 覆盖 WebView 重载、页面跳转等 visibilitychange 不一定触发的场景。
+  window.addEventListener('pagehide', saveProgressOnHide)
+  window.addEventListener('beforeunload', saveProgressOnHide)
+  window.addEventListener('online', onNetworkOnline)
 }
 
 // 是否希望显示频谱：播放条频谱开关 或 歌词页环形频谱 任一开启都视为需要频谱
@@ -504,9 +516,40 @@ function registerMiniSpectrum() {
 }
 
 function onVisibilityChange() {
-  if (document.hidden || !audio) return
-  if (store.isPlaying && audio.paused && audio.src) {
-    audio.play().catch(() => {})
+  if (!audio) return
+  if (document.hidden) {
+    // 切到后台立即落盘进度，WebView 随后被系统回收也能恢复。
+    store.currentTime = audio.currentTime
+    store.persistPlayback()
+    return
+  }
+  resumeAudio()
+  if (!store.isPlaying) return
+  // 回到前台时若音频已报错/源丢失，重新取址续播；只是被系统暂停则直接 play。
+  if (audio.error || !audio.src) {
+    if (store.currentSong) {
+      loadSong(store.currentSong, { resumeTime: store.currentTime, autoplay: true, forceRefresh: true })
+    }
+  } else if (audio.paused) {
+    audio.play().catch(() => {
+      if (store.currentSong) {
+        loadSong(store.currentSong, { resumeTime: store.currentTime, autoplay: true, forceRefresh: true })
+      }
+    })
+  }
+}
+
+// 页面隐藏/卸载前保存进度；网络恢复时若正在播放但音频已失效，重新取址续播。
+function saveProgressOnHide() {
+  if (!audio) return
+  store.currentTime = audio.currentTime
+  store.persistPlayback()
+}
+
+function onNetworkOnline() {
+  if (!audio || !store.isPlaying || !store.currentSong) return
+  if (audio.error || !audio.src || audio.readyState === 0) {
+    loadSong(store.currentSong, { resumeTime: store.currentTime, autoplay: true, forceRefresh: true })
   }
 }
 
@@ -514,6 +557,12 @@ function updateLyrics() {
   store.currentTime = audio.currentTime
   // 顺带把播放进度同步给 Android 通知栏（nativeUpdateState 内部按签名节流，约 15 秒一次）
   pushNativeState()
+  // 每 5 秒落盘一次进度，兼顾后台被回收后的续播精度与 localStorage 写入频率。
+  const now = Date.now()
+  if (now - lastPersistAt > 5000) {
+    lastPersistAt = now
+    store.persistPlayback()
+  }
   if (!parsedLyrics.value.length) return
   const t = audio.currentTime
   let idx = -1
@@ -540,8 +589,10 @@ function onEnded() {
 }
 
 // 预取下一首播放地址：后台切歌时不发起网络请求，直接秒切，规避手机浏览器后台 JS 冻结
-// 同时缓存代理地址与直链：直链负责秒开，代理负责兜底
-const nextUrlCache = { id: null, url: '', directUrl: '' }
+// 同时缓存代理地址与直链：直链负责秒开，代理负责兜底。
+// CDN 直链带时效签名，缓存超过 5 分钟视为过期，播放时重新取址，避免长时间后台后下一首也放不出。
+const NEXT_URL_TTL = 5 * 60 * 1000
+const nextUrlCache = { id: null, url: '', directUrl: '', cachedAt: 0 }
 
 function getNextSong() {
   const list = store.playlist
@@ -553,9 +604,9 @@ function getNextSong() {
 async function prefetchNextUrl() {
   const next = getNextSong()
   if (!next || next.id === store.currentSong?.id) return
-  // 直链歌曲无需预取，播放时直接可用
+  // 自带直链的歌曲（抖音/汽水）无法通过后端刷新，仍跳过预取；播放时按原地址尝试。
   if (next.audioUrl || next.sourceUrl) return
-  if (nextUrlCache.id === next.id) return
+  if (nextUrlCache.id === next.id && Date.now() - nextUrlCache.cachedAt < NEXT_URL_TTL) return
   try {
     const res = await getSongUrl(next, quality.value)
     // 只在成功时同时写 id 与 url：失败时若单独清 url 会把上一轮有效缓存作废（原实现的笔误）
@@ -563,6 +614,7 @@ async function prefetchNextUrl() {
       nextUrlCache.id = next.id
       nextUrlCache.url = res.url
       nextUrlCache.directUrl = res.directUrl || ''
+      nextUrlCache.cachedAt = Date.now()
     }
   } catch { /* 预取失败不影响正常播放 */ }
 }
@@ -603,7 +655,9 @@ function pushNativeState() {
     album: song ? song.album || '胡桃音悦' : '',
     cover: song && song.cover ? toAbsolute(song.cover) : '',
     playing: store.isPlaying,
-    position: audio ? audio.currentTime : 0,
+    // 元数据未就绪时 audio.currentTime 还是 0，用已恢复的 store.currentTime 兜底，
+    // 避免通知栏/锁屏在后台恢复瞬间把进度显示成 0。
+    position: audio && audio.readyState > 0 ? audio.currentTime : store.currentTime,
     // 总时长（秒）：原生用它填 MediaMetadata 的 DURATION，锁屏进度条与 vivo 原子岛才能显示总时长
     // store.duration 来自 audio.duration，metadata 未就绪时是 NaN/Infinity，由 nativeMedia 过滤
     duration: store.duration
@@ -644,12 +698,14 @@ function setupNativeMedia() {
   pushNativeState()
 }
 
-// 切歌异步令牌：currentSong 的 watch 回调里有多个 await（取播放地址/歌词），
-// 慢请求返回时用户可能已切到其他歌/歌单；每次回调递增令牌，await 后校验令牌已变即丢弃过期结果。
-// 修复：旧歌地址迟到后抢占 audio.src，导致界面已是新歌单但声音播的是旧歌的竞态
+// 切歌异步令牌：loadSong 内有多个 await（取播放地址/歌词），
+// 慢请求返回时用户可能已切到其他歌/歌单；每次加载递增令牌，await 后校验令牌已变即丢弃过期结果。
 let loadSeq = 0
 
-watch(() => store.currentSong, async (song) => {
+// 加载/重建当前歌曲的音频源。
+// resumeTime：后台恢复或失败重试时续播的秒数；autoplay：是否立即出声；
+// forceRefresh：忽略自带直链/预取缓存，重新向后端取址，解决长时间后台后 CDN 签名过期。
+async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = false } = {}) {
   if (!audio) return
   const seq = ++loadSeq
   if (playFailedTimer) { clearTimeout(playFailedTimer); playFailedTimer = null }
@@ -659,108 +715,139 @@ watch(() => store.currentSong, async (song) => {
   store.rawTransLyrics = ''
   store.currentLyricIndex = -1
   downloadUrl.value = ''
-  if (song) {
-    // 切歌瞬间先停掉旧音频并清空 src：
-    // 只 pause 不清 src 时，后台恢复(onVisibilityChange)/手动暂停再播(isPlaying watch)
-    // 会把还挂在元素上的旧歌继续播出来；removeAttribute+load 同时中断旧歌的网络缓冲
-    audio.pause()
-    audio.removeAttribute('src')
-    audio.load()
-    fallbackProxyUrl = '' // 拆台触发的 error 属 code=1，但保险起见连同回退状态一起重置
-    store.currentTime = 0
-    store.duration = 0
-    // 收藏状态从 IndexedDB 异步读取（同步读取已不适用）
-    getFavorites().then(list => {
-      // 结果返回时可能又切了歌，只在仍是同一首时更新收藏态
-      if (store.currentSong?.id === song.id) isFav.value = list.some(s => s.id === song.id)
-    }).catch(() => {})
-    // 封面渲染完成后注册迷你频谱画布（切歌时 v-if 重新挂载 canvas）
-    nextTick(() => registerMiniSpectrum())
-    let url = song.audioUrl || song.sourceUrl || ''
-    // 直链播放地址（如 B站/抖音）可能是代理相对路径，APK 里需转成绝对地址
-    url = toAbsolute(url)
-    // direct：秒开的 CDN 直链（1.0.8 直连加速）；url：同源代理回退。
-    // 歌曲自带直链时无代理回退，由 toProxyFallback 现场包装
-    let direct = ''
-    // 命中预取缓存：后台自动切歌时直接复用，跳过网络探测
-    if (!url && nextUrlCache.id === song.id && nextUrlCache.url) {
-      url = nextUrlCache.url
-      direct = nextUrlCache.directUrl
-      nextUrlCache.id = null
-      nextUrlCache.url = ''
-      nextUrlCache.directUrl = ''
-    }
-    if (!url) {
-      // 探测该歌曲可用音质，并确保使用实际可用的音质（用户偏好不可用时回退到可用最高档）
-      const res = await getSongUrl(song, quality.value, true)
-      if (seq !== loadSeq) return // 已被更新的切歌取代，丢弃过期请求结果
-      availableQualities.value = res.availableQualities || ['standard']
-      if (!availableQualities.value.includes(quality.value)) {
-        const prefer = ['lossless', 'high', 'standard'].find(q => availableQualities.value.includes(q))
-        if (prefer && prefer !== quality.value) {
-          quality.value = prefer
-          const r2 = await getSongUrl(song, prefer)
-          if (seq !== loadSeq) return
-          url = r2.url
-          direct = r2.directUrl
-        } else {
-          url = res.url
-          direct = res.directUrl
-        }
+  // 先停掉旧音频并清空 src，中断旧歌缓冲，避免恢复/暂停后再播时把旧歌播出来。
+  audio.pause()
+  audio.removeAttribute('src')
+  audio.load()
+  fallbackProxyUrl = ''
+  fallbackSeq = 0
+  store.currentTime = resumeTime
+  store.duration = 0
+  if (!song) {
+    store.isPlaying = false
+    store.persistPlayback()
+    return
+  }
+
+  getFavorites().then(list => {
+    if (store.currentSong?.id === song.id) isFav.value = list.some(s => s.id === song.id)
+  }).catch(() => {})
+  nextTick(() => registerMiniSpectrum())
+
+  const embedded = toAbsolute(song.audioUrl || song.sourceUrl || '')
+  let url = ''
+  let direct = ''
+
+  // 恢复/重试时优先重新取址；正常切歌若歌曲自带直链则沿用，保持秒开。
+  if (forceRefresh || !embedded) {
+    const res = await getSongUrl(song, quality.value, true)
+    if (seq !== loadSeq) return
+    availableQualities.value = res.availableQualities || ['standard']
+    if (!availableQualities.value.includes(quality.value)) {
+      const prefer = ['lossless', 'high', 'standard'].find(q => availableQualities.value.includes(q))
+      if (prefer && prefer !== quality.value) {
+        quality.value = prefer
+        const r2 = await getSongUrl(song, prefer)
+        if (seq !== loadSeq) return
+        url = r2.url
+        direct = r2.directUrl
       } else {
         url = res.url
         direct = res.directUrl
       }
-    }
-    if (url && !direct && url.startsWith('https://') && !url.includes('/api/proxy/')) {
-      // 后端未提供 directUrl（旧版服务 / 歌曲自带直链）但地址本身是 https 跨域直链：
-      // 按后端同款逻辑包装代理回退地址，享受直连 + 兜底。
-      // 必须排除 /api/proxy/：APK 里 toAbsolute 后代理地址也以 https:// 开头
-      direct = url
-      url = toProxyFallback(url)
-    }
-    // 地址拿到时若已切歌，不再占用播放器
-    if (seq !== loadSeq) return
-    if (url) {
-      audio.pause()
-      // 优先直连 CDN（快约 300 倍），并登记代理回退：error 时 onAudioError 自动换回代理
-      const playUrl = direct || url
-      fallbackProxyUrl = direct && url !== direct ? url : ''
-      fallbackSeq = seq
-      audio.src = playUrl
-      resumeAudio()
-      setSpectrumActive(true)
-      audio.play().catch(() => {})
-      store.isPlaying = true
-      // 下载走代理更稳（直链随时可能过期），无代理时用直链
-      downloadUrl.value = (direct && url) || playUrl
-      prefetchNextUrl()
-      const lrc = await getLyrics(song)
-      // 歌词迟到同理：只在仍是本首歌时写入，避免旧歌歌词顶到新歌上
-      if (seq !== loadSeq) return
-      if (lrc) {
-        store.rawLyrics = lrc.lyrics || ''
-        store.rawTransLyrics = lrc.transLyrics || ''
-      }
     } else {
-      // 拿不到真实音频：提示并 5 秒后自动跳下一首
-      showPlayFailed()
+      url = res.url
+      direct = res.directUrl
     }
+    // 后端暂时取不到时，自带直链仍可能有效，作为兜底而不是直接判失败。
+    if (!url && embedded) url = embedded
+  } else {
+    url = embedded
   }
+
+  // 预取缓存只在正常切歌且未命中自带直链时使用，并检查时效，过期则重新取址。
+  if (!url && !forceRefresh && nextUrlCache.id === song.id && nextUrlCache.url
+      && Date.now() - nextUrlCache.cachedAt < NEXT_URL_TTL) {
+    url = nextUrlCache.url
+    direct = nextUrlCache.directUrl
+    nextUrlCache.id = null
+    nextUrlCache.url = ''
+    nextUrlCache.directUrl = ''
+    nextUrlCache.cachedAt = 0
+  }
+  if (url && !direct && url.startsWith('https://') && !url.includes('/api/proxy/')) {
+    // 后端未提供 directUrl 但地址本身是 https 跨域直链：包装同源代理作回退。
+    direct = url
+    url = toProxyFallback(url)
+  }
+  if (seq !== loadSeq) return
+  if (!url) {
+    showPlayFailed()
+    return
+  }
+
+  audio.pause()
+  const playUrl = direct || url
+  fallbackProxyUrl = direct && url !== direct ? url : ''
+  fallbackSeq = seq
+  audio.src = playUrl
+  // 续播必须等元数据就绪后再 seek，否则 currentTime 会被媒体重置冲掉。
+  if (resumeTime > 0) {
+    audio.addEventListener('loadedmetadata', () => {
+      if (seq !== loadSeq) return
+      const d = audio.duration
+      const target = Number.isFinite(d) && d > 0 ? Math.min(resumeTime, Math.max(0, d - 0.25)) : resumeTime
+      try { audio.currentTime = target } catch { /* 个别流不支持 seek，忽略 */ }
+      store.currentTime = audio.currentTime
+    }, { once: true })
+  }
+  resumeAudio()
+  setSpectrumActive(autoplay)
+  downloadUrl.value = (direct && url) || playUrl
+  if (autoplay) {
+    store.isPlaying = true
+    audio.play().catch(() => {
+      // 播放被拒绝/失败时把状态置回暂停，用户再次点击播放会走重新取址重试。
+      if (seq === loadSeq) store.isPlaying = false
+    })
+  } else {
+    store.isPlaying = false
+  }
+  store.persistPlayback()
+  prefetchNextUrl()
+
+  const lrc = await getLyrics(song)
+  if (seq !== loadSeq) return
+  if (lrc) {
+    store.rawLyrics = lrc.lyrics || ''
+    store.rawTransLyrics = lrc.transLyrics || ''
+  }
+}
+
+watch(() => store.currentSong, (song) => {
+  loadSong(song, { autoplay: true })
 }, { immediate: true })
 
 watch(() => store.isPlaying, (playing) => {
   if (!audio) return
   if (playing) {
-    // 用户手势触发播放时同步恢复 AudioContext（iOS 自动挂起），频谱才有数据
     resumeAudio()
     setSpectrumActive(true)
-    if (audio.src) {
-      audio.play().catch(() => {})
+    // 音频源缺失或已报错时，不能只 play()；重新取址并续播，修复后台恢复后点播放无反应。
+    if ((!audio.src || audio.error) && store.currentSong) {
+      loadSong(store.currentSong, { resumeTime: store.currentTime, autoplay: true, forceRefresh: true })
+    } else if (audio.src) {
+      audio.play().catch(() => {
+        store.isPlaying = false
+        if (store.currentSong) {
+          loadSong(store.currentSong, { resumeTime: store.currentTime, autoplay: true, forceRefresh: true })
+        }
+      })
     }
   } else {
     setSpectrumActive(false)
     audio.pause()
+    store.persistPlayback()
   }
 })
 
@@ -953,19 +1040,32 @@ onMounted(() => {
   // 捕获阶段注册一次性手势解锁：确保首次点击/触摸在用户手势栈内恢复 AudioContext
   document.addEventListener('click', onFirstGesture, { capture: true, once: true })
   document.addEventListener('touchstart', onFirstGesture, { capture: true, once: true })
-  // 首次进入已有歌曲时（watcher immediate 在 audio 初始化前被跳过），封面渲染后补注册
+  // 启动恢复：watcher immediate 在 audio 初始化前被跳过，这里补加载上次歌曲。
+  // 不自动出声，只重新取址并定位到保存的进度，用户点播放即可续播。
+  if (store.currentSong) {
+    loadSong(store.currentSong, {
+      resumeTime: store.currentTime,
+      autoplay: false,
+      forceRefresh: true
+    })
+  }
   nextTick(() => registerMiniSpectrum())
 })
 
 onUnmounted(() => {
   if (playFailedTimer) clearTimeout(playFailedTimer)
   if (unregisterMiniSpec) unregisterMiniSpec()
+  // 组件销毁前保存进度，避免路由切换/WebView 重载丢失续播位置。
+  saveProgressOnHide()
   // 移除原生播控命令入口，避免残留回调引用已销毁组件
   unregisterNativeMediaCommands()
   // 成对移除「原子岛开关变更」监听（pushNativeState 是组件内稳定引用，可直接移除）
   window.removeEventListener('hutao-native-refresh', pushNativeState)
   document.removeEventListener('click', onDocClick)
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('pagehide', saveProgressOnHide)
+  window.removeEventListener('beforeunload', saveProgressOnHide)
+  window.removeEventListener('online', onNetworkOnline)
   document.removeEventListener('mousemove', onDragMove)
   document.removeEventListener('mouseup', stopDrag)
   document.removeEventListener('touchmove', onDragMoveTouch)

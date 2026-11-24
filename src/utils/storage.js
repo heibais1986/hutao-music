@@ -6,7 +6,9 @@ const KEYS = {
   RECENT_PLAYS: 'musichub_recent',
   SEARCH_HISTORY: 'musichub_search_history',
   PLAY_LIST: 'musichub_playlist',
-  VOLUME: 'musichub_volume'
+  VOLUME: 'musichub_volume',
+  // 播放会话：WebView 被系统回收/重载后，据此恢复当前歌曲、索引与进度
+  PLAYBACK_SESSION: 'musichub_playback_session'
 }
 
 // 收藏/最近播放上限
@@ -217,6 +219,34 @@ export function getVolume() {
 
 export function saveVolume(v) {
   localStorage.setItem(KEYS.VOLUME, String(v))
+}
+
+// ---------- 播放会话持久化 ----------
+// 读取上次播放会话；数据损坏或缺少歌曲 id 时返回 null，避免启动阶段抛错。
+export function getPlaybackSession() {
+  try {
+    const raw = localStorage.getItem(KEYS.PLAYBACK_SESSION)
+    if (!raw) return null
+    const session = JSON.parse(raw)
+    if (!session || !session.song || session.song.id == null) return null
+    return session
+  } catch {
+    return null
+  }
+}
+
+// 保存当前歌曲、索引、进度与播放模式；localStorage 不可用时静默降级，不影响播放。
+export function savePlaybackSession(session) {
+  try {
+    localStorage.setItem(KEYS.PLAYBACK_SESSION, JSON.stringify(session))
+  } catch { /* 存储不可用则忽略 */ }
+}
+
+// 清空播放会话：歌单清空或当前歌曲被移除且无后续歌曲时调用。
+export function clearPlaybackSession() {
+  try {
+    localStorage.removeItem(KEYS.PLAYBACK_SESSION)
+  } catch { /* 存储不可用则忽略 */ }
 }
 
 const DL_KEYS = {

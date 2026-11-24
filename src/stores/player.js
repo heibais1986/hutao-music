@@ -1,6 +1,9 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { getPlaylist, savePlaylist, addRecentPlay, getVolume, saveVolume } from '../utils/storage'
+import {
+  getPlaylist, savePlaylist, addRecentPlay, getVolume, saveVolume,
+  getPlaybackSession, savePlaybackSession, clearPlaybackSession
+} from '../utils/storage'
 
 // 收藏/历史改用 IndexedDB 后 addRecentPlay 为异步，播放流程不等待返回值，静默失败即可
 function recordRecent(song) {
@@ -8,14 +11,18 @@ function recordRecent(song) {
 }
 
 export const usePlayerStore = defineStore('player', () => {
-  const currentSong = ref(null)
   const playlist = ref(getPlaylist())
-  const currentIndex = ref(-1)
+  // 启动时恢复上次播放会话：只恢复歌曲/索引/进度/模式，不自动出声，
+  // 避免 WebView 被系统回收后重新打开 App 时进度归零、播放按钮无歌可播。
+  const savedSession = getPlaybackSession()
+  const restoredSong = savedSession?.song || null
+  const currentSong = ref(restoredSong)
+  const currentIndex = ref(restoredSong ? playlist.value.findIndex(s => s.id === restoredSong.id) : -1)
   const isPlaying = ref(false)
   const volume = ref(getVolume())
-  const currentTime = ref(0)
-  const duration = ref(0)
-  const playMode = ref('sequence')
+  const currentTime = ref(Number(savedSession?.time) || 0)
+  const duration = ref(Number(savedSession?.duration) || 0)
+  const playMode = ref(['sequence', 'loop', 'random'].includes(savedSession?.playMode) ? savedSession.playMode : 'sequence')
   const showPlaylist = ref(false)
   const rawLyrics = ref('')
   const rawTransLyrics = ref('')
@@ -30,6 +37,23 @@ export const usePlayerStore = defineStore('player', () => {
 
   const nextMode = computed(() => playModes[(playModes.indexOf(playMode.value) + 1) % playModes.length])
 
+  // 把当前播放会话写入 localStorage；进度由 PlayerBar 的 timeupdate 低频刷新，
+  // 切歌/暂停/切模式等关键状态变化时立即保存，保证后台被回收后仍能续播。
+  function persistPlayback() {
+    if (!currentSong.value) {
+      clearPlaybackSession()
+      return
+    }
+    savePlaybackSession({
+      song: currentSong.value,
+      index: currentIndex.value,
+      time: currentTime.value,
+      duration: duration.value,
+      playMode: playMode.value,
+      savedAt: Date.now()
+    })
+  }
+
   function playSong(song) {
     currentSong.value = song
     const idx = playlist.value.findIndex(s => s.id === song.id)
@@ -39,14 +63,18 @@ export const usePlayerStore = defineStore('player', () => {
     } else {
       currentIndex.value = idx
     }
+    currentTime.value = 0
+    duration.value = 0
     savePlaylist(playlist.value)
     recordRecent(song)
     isPlaying.value = true
+    persistPlayback()
   }
 
   function togglePlay() {
     if (currentSong.value) {
       isPlaying.value = !isPlaying.value
+      persistPlayback()
     }
   }
 
@@ -58,8 +86,11 @@ export const usePlayerStore = defineStore('player', () => {
       currentIndex.value = (currentIndex.value + 1) % playlist.value.length
     }
     currentSong.value = playlist.value[currentIndex.value]
+    currentTime.value = 0
+    duration.value = 0
     recordRecent(currentSong.value)
     isPlaying.value = true
+    persistPlayback()
   }
 
   function playPrev() {
@@ -70,8 +101,11 @@ export const usePlayerStore = defineStore('player', () => {
       currentIndex.value = (currentIndex.value - 1 + playlist.value.length) % playlist.value.length
     }
     currentSong.value = playlist.value[currentIndex.value]
+    currentTime.value = 0
+    duration.value = 0
     recordRecent(currentSong.value)
     isPlaying.value = true
+    persistPlayback()
   }
 
   function addToPlaylist(song) {
@@ -89,15 +123,20 @@ export const usePlayerStore = defineStore('player', () => {
         currentSong.value = null
         currentIndex.value = -1
         isPlaying.value = false
+        currentTime.value = 0
+        duration.value = 0
       } else {
         currentIndex.value = idx % (playlist.value.length - 1)
         currentSong.value = playlist.value[currentIndex.value]
+        currentTime.value = 0
+        duration.value = 0
       }
     } else if (idx < currentIndex.value) {
       currentIndex.value--
     }
     playlist.value.splice(idx, 1)
     savePlaylist(playlist.value)
+    persistPlayback()
   }
 
   function clearPlaylist() {
@@ -105,7 +144,10 @@ export const usePlayerStore = defineStore('player', () => {
     currentSong.value = null
     currentIndex.value = -1
     isPlaying.value = false
+    currentTime.value = 0
+    duration.value = 0
     savePlaylist(playlist.value)
+    clearPlaybackSession()
   }
 
   function setVolume(v) {
@@ -115,6 +157,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   function togglePlayMode() {
     playMode.value = nextMode.value
+    persistPlayback()
   }
 
   function togglePlaylist() {
@@ -132,9 +175,12 @@ export const usePlayerStore = defineStore('player', () => {
     playlist.value = [...songs]
     currentIndex.value = 0
     currentSong.value = songs[0]
+    currentTime.value = 0
+    duration.value = 0
     savePlaylist(playlist.value)
     recordRecent(currentSong.value)
     isPlaying.value = true
+    persistPlayback()
   }
 
   // 通知收藏列表变更（首页据此刷新"我的喜欢"）
@@ -147,6 +193,7 @@ export const usePlayerStore = defineStore('player', () => {
     playMode,     showPlaylist, playModes, nextMode,
     rawLyrics, rawTransLyrics, currentLyricIndex, desktopLyrics, showLyricsPanel, seekTime, favVersion,
     playSong, togglePlay, playNext, playPrev, addToPlaylist, removeFromPlaylist,
-    clearPlaylist, setVolume, togglePlayMode, togglePlaylist, closePlaylist, playAll, touchFavVersion
+    clearPlaylist, setVolume, togglePlayMode, togglePlaylist, closePlaylist, playAll, touchFavVersion,
+    persistPlayback
   }
 })
