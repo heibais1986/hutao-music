@@ -4,9 +4,9 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
-import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -14,20 +14,26 @@ import android.graphics.drawable.Icon;
 // 原子岛/原子通知（vivo superx）只用 Bundle + Icon + PendingIntent，
 // AudioAttributes 用于把媒体会话声明为本地媒体播放，便于 OriginOS 识别为播放器
 import android.media.AudioAttributes;
+import android.media.MediaBrowserService;
+import android.media.MediaDescription;
+import android.media.MediaItem;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
-import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.Process;
 
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -46,12 +52,17 @@ import java.util.concurrent.Executors;
  *    MusicControlPlugin.dispatchToWeb 回传给网页，由前端 store 执行真正的播控，
  *    保证界面状态与声音始终一致。
  *
- * 实现选择：只用 android.* 框架 API（MediaSession / Notification.MediaStyle / Icon），
- * 不引入 androidx.media —— minSdk 24 已全部可用，避免新增依赖带来的构建风险。
+ * 实现选择：只用 android.* 框架 API（MediaSession / MediaBrowserService /
+ * Notification.MediaStyle / Icon），不引入 androidx.media —— minSdk 24 已全部可用，
+ * 避免新增依赖带来的构建风险。
  */
-public class MediaPlaybackService extends Service {
+public class MediaPlaybackService extends MediaBrowserService {
     public static final String CHANNEL_ID = "music_playback";
     private static final int NOTIFICATION_ID = 1001;
+    // 标准媒体浏览树的根节点与当前曲目节点，供系统播放器发现会话并读取歌曲信息。
+    private static final String BROWSER_ROOT_ID = "hutao_root";
+    private static final String NOW_PLAYING_ID = "hutao_now_playing";
+    private static final Uri NOW_PLAYING_URI = Uri.parse("hutao://media/now-playing");
 
     // 通知按钮动作：用 PendingIntent.getService 回传本服务，再派发给 WebView
     public static final String ACTION_PLAY_PAUSE = "com.hutao.music.action.PLAY_PAUSE";
@@ -161,6 +172,8 @@ public class MediaPlaybackService extends Service {
     private boolean superxLastPlaying = false;
     // 是否已向系统注册过原子通知：决定本次该发 operation=0 还是 1
     private boolean superxActive = false;
+    // 媒体树只监听歌曲信息变化，避免 JS 每秒推送进度时反复通知系统重新加载。
+    private String browserItemSignature = null;
 
     // 封面：JS 只给 URL，图片在原生下载并缓存到内存（单线程串行拉取，避免切歌时并发堆积）
     private final ExecutorService coverExecutor = Executors.newSingleThreadExecutor();
@@ -208,6 +221,8 @@ public class MediaPlaybackService extends Service {
         }
 
         setupMediaSession();
+        // 把同一个会话交给媒体浏览服务，系统播放器才能按标准流程发现媒体树与控制令牌。
+        setSessionToken(mediaSession.getSessionToken());
         startForegroundCompat(buildNotification());
     }
 
@@ -232,6 +247,12 @@ public class MediaPlaybackService extends Service {
 
             @Override
             public void onSeekTo(long pos) { MusicControlPlugin.dispatchToWeb("seek", pos); }
+
+            @Override
+            public void onPlayFromMediaId(String mediaId, Bundle extras) {
+                // 外部播放器点击媒体树里的当前曲目时，仍交给 WebView 保持音源与界面一致。
+                if (NOW_PLAYING_ID.equals(mediaId)) MusicControlPlugin.dispatchToWeb("play");
+            }
         });
         // setActive 后系统才会把本应用作为当前媒体会话展示控制 UI
         mediaSession.setActive(true);
@@ -245,6 +266,63 @@ public class MediaPlaybackService extends Service {
         } catch (Exception ignored) {
             // 个别 ROM 对 setPlaybackToLocal 有限制：失败不影响播控
         }
+    }
+
+    /**
+     * 向系统媒体客户端开放媒体树，只允许系统进程或与本应用同签名的客户端连接。
+     * @param clientPackageName 发起连接的客户端包名
+     * @param clientUid 发起连接的客户端 UID
+     * @param clientRootHints 客户端请求的根节点提示，本服务使用固定根节点
+     */
+    @Override
+    public BrowserRoot onGetRoot(String clientPackageName, int clientUid, Bundle clientRootHints) {
+        boolean trusted = clientUid == Process.SYSTEM_UID;
+        if (!trusted && clientPackageName != null && !clientPackageName.isEmpty()) {
+            try {
+                // vivo 的系统播放器通常使用平台签名，按签名放行比写死某个系统包名更稳。
+                trusted = getPackageManager().checkSignatures(
+                        getPackageName(), clientPackageName) == PackageManager.SIGNATURE_MATCH;
+            } catch (PackageManager.NameNotFoundException ignored) {
+                trusted = false;
+            }
+        }
+        // 未通过校验时返回 null，Android 会拒绝该客户端继续访问媒体树。
+        return trusted ? new BrowserRoot(BROWSER_ROOT_ID, 0) : null;
+    }
+
+    /**
+     * 返回当前可播放曲目；没有歌曲时返回空列表，避免系统播放器显示占位项。
+     * @param parentMediaId 请求的父节点 ID
+     * @param result 必须调用 sendResult 返回媒体列表
+     */
+    @Override
+    public void onLoadChildren(String parentMediaId, Result<List<MediaItem>> result) {
+        if (!BROWSER_ROOT_ID.equals(parentMediaId) || sTitle.isEmpty()) {
+            result.sendResult(Collections.<MediaItem>emptyList());
+            return;
+        }
+
+        MediaDescription description = new MediaDescription.Builder()
+                .setMediaId(NOW_PLAYING_ID)
+                .setTitle(sTitle)
+                .setSubtitle(sArtist.isEmpty() ? null : sArtist)
+                // MediaItem 要求描述带 URI；这里只标识当前曲目，实际音频仍由 WebView 播放。
+                .setMediaUri(NOW_PLAYING_URI)
+                .build();
+        MediaItem item = new MediaItem.Builder(description, MediaItem.FLAG_PLAYABLE)
+                .setMediaId(NOW_PLAYING_ID)
+                .build();
+        result.sendResult(Collections.singletonList(item));
+    }
+
+    /** 歌曲、时长或封面变化时刷新媒体树；纯播放进度变化不触发系统重复加载。 */
+    private void syncBrowserChildren() {
+        String signature = sTitle + "\u0001" + sArtist + "\u0001" + sAlbum
+                + "\u0001" + sDurationMs + "\u0001" + sCover + "\u0001"
+                + (coverBitmap == null ? "none" : Integer.toHexString(System.identityHashCode(coverBitmap)));
+        if (signature.equals(browserItemSignature)) return;
+        browserItemSignature = signature;
+        notifyChildrenChanged(BROWSER_ROOT_ID);
     }
 
     @Override
@@ -680,6 +758,8 @@ public class MediaPlaybackService extends Service {
                 .setState(sPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
                         sPositionMs, 1.0f)
                 .build());
+        // 会话元数据更新后同步媒体树，让 vivo/Android 系统播放器读到同一首歌曲。
+        syncBrowserChildren();
     }
 
     /**
@@ -822,10 +902,5 @@ public class MediaPlaybackService extends Service {
             mediaSession = null;
         }
         super.onDestroy();
-    }
-
-    @Override
-    public IBinder onBind(Intent intent) {
-        return null;
     }
 }

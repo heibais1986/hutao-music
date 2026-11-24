@@ -45,10 +45,15 @@
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
 
+        <!-- 标准媒体浏览入口：系统播放器据此发现 MediaSession；服务内只放行系统/同签名客户端。 -->
         <service
             android:name=".MediaPlaybackService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
     </application>
 
     <!-- Permissions -->
