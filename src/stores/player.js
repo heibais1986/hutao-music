@@ -32,6 +32,8 @@ export const usePlayerStore = defineStore('player', () => {
   const seekTime = ref(-1)
   // 收藏变更版本号：任意入口（播放条/榜单/歌曲卡）收藏变动后 +1，首页据此刷新"我的喜欢"列表
   const favVersion = ref(0)
+  // 下载变更版本号：任意入口下载/删除本地歌曲后 +1，各列表据此刷新"已下载"标记
+  const dlVersion = ref(0)
 
   const playModes = ['sequence', 'loop', 'random']
 
@@ -188,12 +190,17 @@ export const usePlayerStore = defineStore('player', () => {
     favVersion.value++
   }
 
+  // 通知本地下载列表变更（歌曲卡/榜单/我的页据此刷新已下载状态）
+  function touchDlVersion() {
+    dlVersion.value++
+  }
+
   return {
     currentSong, playlist, currentIndex, isPlaying, volume, currentTime, duration,
     playMode,     showPlaylist, playModes, nextMode,
-    rawLyrics, rawTransLyrics, currentLyricIndex, desktopLyrics, showLyricsPanel, seekTime, favVersion,
+    rawLyrics, rawTransLyrics, currentLyricIndex, desktopLyrics, showLyricsPanel, seekTime, favVersion, dlVersion,
     playSong, togglePlay, playNext, playPrev, addToPlaylist, removeFromPlaylist,
-    clearPlaylist, setVolume, togglePlayMode, togglePlaylist, closePlaylist, playAll, touchFavVersion,
+    clearPlaylist, setVolume, togglePlayMode, togglePlaylist, closePlaylist, playAll, touchFavVersion, touchDlVersion,
     persistPlayback
   }
 })

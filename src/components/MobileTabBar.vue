@@ -21,6 +21,11 @@
           <line x1="12" y1="20" x2="12" y2="4" />
           <line x1="18" y1="20" x2="18" y2="9" />
         </template>
+        <template v-else-if="tab.icon === 'mine'">
+          <!-- 我的：人形轮廓，网易云「我的」页签造型 -->
+          <circle cx="12" cy="8" r="4" />
+          <path d="M4.5 20.5c0-3.9 3.4-6 7.5-6s7.5 2.1 7.5 6" />
+        </template>
         <template v-else>
           <!-- 搜索：放大镜 -->
           <circle cx="11" cy="11" r="7" />
@@ -41,7 +46,9 @@ const route = useRoute()
 const tabs = [
   { path: '/', label: '发现', icon: 'discover' },
   { path: '/charts', label: '排行榜', icon: 'charts' },
-  { path: '/search', label: '搜索', icon: 'search' }
+  { path: '/search', label: '搜索', icon: 'search' },
+  // 我的放最右侧：本地音乐与收藏入口
+  { path: '/mine', label: '我的', icon: 'mine' }
 ]
 
 // 首页路径 '/' 需要精确匹配，避免所有路由都命中前缀导致全亮

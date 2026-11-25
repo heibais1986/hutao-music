@@ -20,13 +20,31 @@
       <button class="action-btn" @click.stop="$emit('play', song)" title="播放">&#x25B6;</button>
       <button class="action-btn" @click.stop="$emit('add', song)" title="添加到播放列表">&#x2795;</button>
     </template>
+    <!-- 下载按钮：所有歌曲列表通用，点击保存到「我的-本地音乐」；下载中转圈，完成后绿色对勾 -->
+    <button class="action-btn dl-btn" :class="'dl-' + dlState" :disabled="dlState === 'loading'" :title="dlTitle" @click.stop="onDownload">
+      <svg v-if="dlState === 'loading'" class="dl-icon spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+        <path d="M21 12a9 9 0 1 1-6.2-8.56" />
+      </svg>
+      <svg v-else-if="dlState === 'done'" class="dl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="20 6 9 17 4 12" />
+      </svg>
+      <svg v-else-if="dlState === 'error'" class="dl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+        <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+      </svg>
+      <svg v-else class="dl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+        <polyline points="7 10 12 15 17 10" />
+        <line x1="12" y1="3" x2="12" y2="15" />
+      </svg>
+    </button>
     <button class="fav-btn" :class="favClass" @click.stop="toggleFav"><span class="fav-heart">&#x2665;</span></button>
   </div>
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
-import { getFavorites, addFavorite, removeFavorite } from '../utils/storage'
+import { ref, computed, watch } from 'vue'
+import { getFavorites, addFavorite, removeFavorite, isDownloaded } from '../utils/storage'
+import { downloadSongToLocal } from '../utils/localMusic'
 import { platformColors } from '../data/platforms'
 import { usePlayerStore } from '../stores/player'
 
@@ -78,6 +96,42 @@ async function toggleFav() {
     // 通知全局收藏版本号，其他页面（首页）同步刷新
     store.touchFavVersion()
   } catch { /* 忽略落盘失败，UI 已即时反馈 */ }
+}
+
+// ---------- 下载到本地 ----------
+// idle=可下载 loading=下载中 done=已在本地 error=失败（短暂显示后复位可重试）
+const dlState = ref('idle')
+let dlResetTimer = null
+const dlTitle = computed(() => ({
+  idle: '下载到本地',
+  loading: '正在下载…',
+  done: '已保存到本地音乐',
+  error: '下载失败，点击重试'
+}[dlState.value]))
+
+// 挂载时查询是否已下载；其他入口下载/删除后随 dlVersion 同步刷新
+async function refreshDlState() {
+  if (dlState.value === 'loading') return
+  try {
+    dlState.value = (await isDownloaded(props.song.id)) ? 'done' : 'idle'
+  } catch { /* IndexedDB 不可用时保持可下载态 */ }
+}
+refreshDlState()
+watch(() => store.dlVersion, refreshDlState)
+
+async function onDownload() {
+  if (dlState.value === 'loading' || dlState.value === 'done') return
+  dlState.value = 'loading'
+  try {
+    // 音质跟随播放条的全局偏好，下载到的就是用户常听的档位
+    await downloadSongToLocal(props.song, localStorage.getItem('playQuality') || 'standard')
+    dlState.value = 'done'
+    store.touchDlVersion()
+  } catch {
+    dlState.value = 'error'
+    clearTimeout(dlResetTimer)
+    dlResetTimer = setTimeout(() => { if (dlState.value === 'error') dlState.value = 'idle' }, 2500)
+  }
 }
 </script>
 
@@ -194,6 +248,25 @@ async function toggleFav() {
 
 /* 播放按钮：hover 变红，方便我的喜欢/历史播放列表快速播放 */
 .play-btn:hover { color: #fff; background: var(--accent); }
+
+/* 下载按钮：默认灰、hover 提亮；完成态绿色对勾，失败态红色叉 */
+.dl-btn .dl-icon {
+  width: 15px;
+  height: 15px;
+}
+
+.dl-btn:hover:not(:disabled) { color: var(--accent); background: var(--accent-softer); }
+.dl-btn.dl-loading { color: var(--accent); cursor: default; }
+.dl-btn.dl-done { color: #22c55e; }
+.dl-btn.dl-done:hover { color: #22c55e; background: rgba(34, 197, 94, 0.1); }
+.dl-btn.dl-error { color: #ef4444; }
+
+/* 下载中的转圈动画 */
+.dl-icon.spin { animation: dl-spin 0.9s linear infinite; }
+
+@keyframes dl-spin {
+  to { transform: rotate(360deg); }
+}
 
 .fav-btn {
   font-size: 15px;

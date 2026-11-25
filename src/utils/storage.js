@@ -22,10 +22,12 @@ function toPlain(obj) {
 
 // ---------- IndexedDB 封装 ----------
 const DB_NAME = 'musichub_db'
-const DB_VERSION = 1
-// 两个 object store：favorites 收藏、recent 最近播放，keyPath 用歌曲 id
+// v2：新增 downloads（本地音乐）store；老用户打开时自动升级建表
+const DB_VERSION = 2
+// 三个 object store：favorites 收藏、recent 最近播放、downloads 已下载本地音乐，keyPath 用歌曲 id
 const STORE_FAVORITES = 'favorites'
 const STORE_RECENT = 'recent'
+const STORE_DOWNLOADS = 'downloads'
 
 let dbPromise = null
 
@@ -41,6 +43,9 @@ function openDB() {
       }
       if (!db.objectStoreNames.contains(STORE_RECENT)) {
         db.createObjectStore(STORE_RECENT, { keyPath: 'id' })
+      }
+      if (!db.objectStoreNames.contains(STORE_DOWNLOADS)) {
+        db.createObjectStore(STORE_DOWNLOADS, { keyPath: 'id' })
       }
     }
     req.onsuccess = () => resolve(req.result)
@@ -185,6 +190,53 @@ export async function getRecentPlays() {
 
 export async function addRecentPlay(song) {
   await touchRecent(song)
+}
+
+// ---------- 本地音乐（已下载） ----------
+// 记录结构：{ id, song, ts, size, fileName, filePath(APK 文件相对路径), blob(仅网页版) }
+// 列表只返回元信息，不带 blob，避免大对象拖慢渲染；播放时再按 id 取完整记录。
+export async function getDownloads() {
+  await ensureMigrated()
+  const records = await getAllRecords(STORE_DOWNLOADS)
+  return records
+    .sort((a, b) => b.ts - a.ts)
+    .map(r => ({ id: r.id, song: r.song, ts: r.ts, size: r.size || 0, fileName: r.fileName || '', filePath: r.filePath || '' }))
+}
+
+// 取单条完整记录（网页版含音频 blob，用于本地播放）
+export async function getDownloadRecord(id) {
+  await ensureMigrated()
+  return openDB().then(db => new Promise((resolve, reject) => {
+    const req = db.transaction(STORE_DOWNLOADS, 'readonly').objectStore(STORE_DOWNLOADS).get(id)
+    req.onsuccess = () => resolve(req.result || null)
+    req.onerror = () => reject(req.error)
+  }))
+}
+
+export async function isDownloaded(id) {
+  const rec = await getDownloadRecord(id)
+  return !!rec
+}
+
+// 写入/覆盖一条下载记录（同 id 重复下载视为更新）
+export async function addDownloadRecord(record) {
+  await ensureMigrated()
+  await withStore(STORE_DOWNLOADS, 'readwrite', (store) => {
+    store.put(toPlain({ ...record, blob: undefined }))
+  })
+}
+
+// 网页版专用：连音频 blob 一起入库（Filesystem 不可用时本地播放的数据源）。
+// blob 不能被 toPlain 的 JSON 序列化，单独走结构化克隆写入。
+export async function addDownloadRecordWithBlob(record) {
+  await ensureMigrated()
+  await withStore(STORE_DOWNLOADS, 'readwrite', (store) => {
+    store.put(record)
+  })
+}
+
+export async function removeDownloadRecord(id) {
+  await deleteRecord(STORE_DOWNLOADS, id)
 }
 
 // ---------- 以下仍用 localStorage ----------

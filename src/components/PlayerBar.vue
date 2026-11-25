@@ -109,8 +109,11 @@
         <button class="ctrl-btn" :class="{ active: store.desktopLyrics }" @click="store.desktopLyrics = !store.desktopLyrics" title="桌面歌词">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M21 2H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h7v2H8v2h8v-2h-2v-2h7c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H3V4h18v12z"/></svg>
         </button>
-        <button v-if="downloadUrl" class="ctrl-btn" @click="downloadSong" title="下载歌曲">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <button v-if="downloadUrl" class="ctrl-btn" :disabled="dlBusy" :title="dlBusy ? '正在下载…' : '下载到本地'" @click="downloadSong">
+          <svg v-if="dlBusy" class="dl-spin" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M21 12a9 9 0 1 1-6.2-8.56" />
+          </svg>
+          <svg v-else viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
             <polyline points="7 10 12 15 17 10" />
             <line x1="12" y1="3" x2="12" y2="15" />
@@ -180,6 +183,11 @@
     <transition name="fade">
       <div v-if="playFailedToast" class="vip-toast failed-toast">胡桃暂时无法获取该歌曲，2秒后自动跳过</div>
     </transition>
+
+    <!-- 下载结果提示：成功/失败都用同一条轻提示，2 秒自动消失 -->
+    <transition name="fade">
+      <div v-if="dlToast" class="vip-toast dl-toast">{{ dlToast }}</div>
+    </transition>
   </div>
 </template>
 
@@ -190,6 +198,7 @@ import { usePlayerStore } from '../stores/player'
 import { getFavorites, addFavorite, removeFavorite } from '../utils/storage'
 import { getSongUrl, getLyrics } from '../services/api'
 import { toAbsolute } from '../services/api'
+import { downloadSongToLocal, resolveLocalPlayUrl } from '../utils/localMusic'
 import { initAudioGraph, enableSpectrumGraph, setGraphVolume, resumeAudio, setSpectrumActive, registerCanvas, isGraphActive } from '../utils/spectrum'
 import { nativeUpdateState, registerNativeMediaCommands, unregisterNativeMediaCommands } from '../utils/nativeMedia'
 import Playlist from './Playlist.vue'
@@ -300,6 +309,8 @@ async function setQuality(q) {
   quality.value = q
   localStorage.setItem('playQuality', q)
   const song = store.currentSong
+  // 本地歌曲只有一个固定文件，无音质可切换
+  if (song?.local) return
   if (song && audio && audio.src) {
     const t = audio.currentTime
     const wasPlaying = store.isPlaying
@@ -604,6 +615,8 @@ function getNextSong() {
 async function prefetchNextUrl() {
   const next = getNextSong()
   if (!next || next.id === store.currentSong?.id) return
+  // 本地歌曲播放时直接解析文件/blob，无需网络预取
+  if (next.local) return
   // 自带直链的歌曲（抖音/汽水）无法通过后端刷新，仍跳过预取；播放时按原地址尝试。
   if (next.audioUrl || next.sourceUrl) return
   if (nextUrlCache.id === next.id && Date.now() - nextUrlCache.cachedAt < NEXT_URL_TTL) return
@@ -701,6 +714,8 @@ function setupNativeMedia() {
 // 切歌异步令牌：loadSong 内有多个 await（取播放地址/歌词），
 // 慢请求返回时用户可能已切到其他歌/歌单；每次加载递增令牌，await 后校验令牌已变即丢弃过期结果。
 let loadSeq = 0
+// 网页版本地歌曲的 blob 地址：切歌时回收上一个，避免内存堆积
+let localBlobUrl = ''
 
 // 加载/重建当前歌曲的音频源。
 // resumeTime：后台恢复或失败重试时续播的秒数；autoplay：是否立即出声；
@@ -719,6 +734,10 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
   audio.pause()
   audio.removeAttribute('src')
   audio.load()
+  if (localBlobUrl) {
+    URL.revokeObjectURL(localBlobUrl)
+    localBlobUrl = ''
+  }
   fallbackProxyUrl = ''
   fallbackSeq = 0
   store.currentTime = resumeTime
@@ -734,51 +753,67 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
   }).catch(() => {})
   nextTick(() => registerMiniSpectrum())
 
-  const embedded = toAbsolute(song.audioUrl || song.sourceUrl || '')
   let url = ''
   let direct = ''
 
-  // 恢复/重试时优先重新取址；正常切歌若歌曲自带直链则沿用，保持秒开。
-  if (forceRefresh || !embedded) {
-    const res = await getSongUrl(song, quality.value, true)
+  if (song.local) {
+    // 本地歌曲：解析磁盘文件（APK）或 IndexedDB blob（网页）地址直接播，不依赖网络取址。
+    // forceRefresh 对本地歌同样适用——重新解析一次即可，文件不存在才判失败。
+    const localUrl = await resolveLocalPlayUrl(song)
     if (seq !== loadSeq) return
-    availableQualities.value = res.availableQualities || ['standard']
-    if (!availableQualities.value.includes(quality.value)) {
-      const prefer = ['lossless', 'high', 'standard'].find(q => availableQualities.value.includes(q))
-      if (prefer && prefer !== quality.value) {
-        quality.value = prefer
-        const r2 = await getSongUrl(song, prefer)
-        if (seq !== loadSeq) return
-        url = r2.url
-        direct = r2.directUrl
+    if (!localUrl) {
+      showPlayFailed()
+      return
+    }
+    url = localUrl
+    // 网页版 blob 地址用完要回收，避免长时间使用后内存堆积
+    if (localUrl.startsWith('blob:')) localBlobUrl = localUrl
+    availableQualities.value = ['standard']
+  } else {
+    const embedded = toAbsolute(song.audioUrl || song.sourceUrl || '')
+
+    // 恢复/重试时优先重新取址；正常切歌若歌曲自带直链则沿用，保持秒开。
+    if (forceRefresh || !embedded) {
+      const res = await getSongUrl(song, quality.value, true)
+      if (seq !== loadSeq) return
+      availableQualities.value = res.availableQualities || ['standard']
+      if (!availableQualities.value.includes(quality.value)) {
+        const prefer = ['lossless', 'high', 'standard'].find(q => availableQualities.value.includes(q))
+        if (prefer && prefer !== quality.value) {
+          quality.value = prefer
+          const r2 = await getSongUrl(song, prefer)
+          if (seq !== loadSeq) return
+          url = r2.url
+          direct = r2.directUrl
+        } else {
+          url = res.url
+          direct = res.directUrl
+        }
       } else {
         url = res.url
         direct = res.directUrl
       }
+      // 后端暂时取不到时，自带直链仍可能有效，作为兜底而不是直接判失败。
+      if (!url && embedded) url = embedded
     } else {
-      url = res.url
-      direct = res.directUrl
+      url = embedded
     }
-    // 后端暂时取不到时，自带直链仍可能有效，作为兜底而不是直接判失败。
-    if (!url && embedded) url = embedded
-  } else {
-    url = embedded
-  }
 
-  // 预取缓存只在正常切歌且未命中自带直链时使用，并检查时效，过期则重新取址。
-  if (!url && !forceRefresh && nextUrlCache.id === song.id && nextUrlCache.url
-      && Date.now() - nextUrlCache.cachedAt < NEXT_URL_TTL) {
-    url = nextUrlCache.url
-    direct = nextUrlCache.directUrl
-    nextUrlCache.id = null
-    nextUrlCache.url = ''
-    nextUrlCache.directUrl = ''
-    nextUrlCache.cachedAt = 0
-  }
-  if (url && !direct && url.startsWith('https://') && !url.includes('/api/proxy/')) {
-    // 后端未提供 directUrl 但地址本身是 https 跨域直链：包装同源代理作回退。
-    direct = url
-    url = toProxyFallback(url)
+    // 预取缓存只在正常切歌且未命中自带直链时使用，并检查时效，过期则重新取址。
+    if (!url && !forceRefresh && nextUrlCache.id === song.id && nextUrlCache.url
+        && Date.now() - nextUrlCache.cachedAt < NEXT_URL_TTL) {
+      url = nextUrlCache.url
+      direct = nextUrlCache.directUrl
+      nextUrlCache.id = null
+      nextUrlCache.url = ''
+      nextUrlCache.directUrl = ''
+      nextUrlCache.cachedAt = 0
+    }
+    if (url && !direct && url.startsWith('https://') && !url.includes('/api/proxy/')) {
+      // 后端未提供 directUrl 但地址本身是 https 跨域直链：包装同源代理作回退。
+      direct = url
+      url = toProxyFallback(url)
+    }
   }
   if (seq !== loadSeq) return
   if (!url) {
@@ -803,7 +838,8 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
   }
   resumeAudio()
   setSpectrumActive(autoplay)
-  downloadUrl.value = (direct && url) || playUrl
+  // 本地歌曲已在「我的-本地音乐」，不再显示下载按钮
+  downloadUrl.value = song.local ? '' : ((direct && url) || playUrl)
   if (autoplay) {
     store.isPlaying = true
     audio.play().catch(() => {
@@ -865,29 +901,29 @@ watch(() => store.seekTime, (t) => {
   }
 })
 
+// 下载当前歌曲到「我的-本地音乐」：与列表下载按钮走同一工具，
+// APK 存真实文件、网页版存 IndexedDB 并触发浏览器下载。
+const dlBusy = ref(false)
+const dlToast = ref('')
+let dlToastTimer = null
+
+function showDlToast(msg) {
+  dlToast.value = msg
+  clearTimeout(dlToastTimer)
+  dlToastTimer = setTimeout(() => { dlToast.value = '' }, 2200)
+}
+
 async function downloadSong() {
-  if (!store.currentSong) return
-  if (!downloadUrl.value) return
+  if (!store.currentSong || dlBusy.value) return
+  dlBusy.value = true
   try {
-    const res = await fetch(downloadUrl.value)
-    const blob = await res.blob()
-    const ext = blob.type.includes('mpeg') ? '.mp3' : blob.type.includes('aac') ? '.aac' : '.mp3'
-    const filename = `${store.currentSong.title} - ${store.currentSong.artist}${ext}`
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = filename
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    URL.revokeObjectURL(a.href)
+    await downloadSongToLocal(store.currentSong, quality.value)
+    store.touchDlVersion()
+    showDlToast('已保存到「我的-本地音乐」')
   } catch (e) {
-    console.warn('Download failed:', e.message)
-    const a = document.createElement('a')
-    a.href = downloadUrl.value
-    a.download = `${store.currentSong.title} - ${store.currentSong.artist}.mp3`
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
+    showDlToast(`下载失败：${e.message || '网络异常'}`)
+  } finally {
+    dlBusy.value = false
   }
 }
 
@@ -1610,6 +1646,16 @@ onUnmounted(() => {
 
 /* 拿不到真实音频时的提示样式 */
 .failed-toast { background: rgba(249, 115, 22, 0.94); }
+
+/* 下载提示：绿色成功基调，与失败提示的位置/动效一致 */
+.dl-toast { background: rgba(34, 197, 94, 0.94); }
+
+/* 下载按钮转圈 */
+.dl-spin { animation: player-dl-spin 0.9s linear infinite; }
+
+@keyframes player-dl-spin {
+  to { transform: rotate(360deg); }
+}
 
 /* 频谱覆盖层：置于播放条上方 */
 .spectrum-overlay {

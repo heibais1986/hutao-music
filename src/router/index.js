@@ -5,6 +5,8 @@ const routes = [
   { path: '/', name: 'Home', component: () => import('../views/Home.vue'), meta: { title: '首页' } },
   { path: '/charts', name: 'Charts', component: () => import('../views/Charts.vue'), meta: { title: '排行榜' } },
   { path: '/search', name: 'Search', component: () => import('../views/Search.vue'), meta: { title: '搜索' } },
+  // 我的：本地音乐（已下载）与收藏，本地歌曲支持离线一键播放
+  { path: '/mine', name: 'Mine', component: () => import('../views/Mine.vue'), meta: { title: '我的' } },
   { path: '/artist/:id', name: 'ArtistDetail', component: () => import('../views/ArtistDetail.vue'), meta: { title: '歌手详情' } },
   { path: '/lyrics', name: 'Lyrics', component: () => import('../views/LyricsView.vue'), meta: { title: '歌词' } }
 ]

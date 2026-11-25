@@ -39,6 +39,11 @@
                 <line x1="12" y1="20" x2="12" y2="4" />
                 <line x1="18" y1="20" x2="18" y2="9" />
               </template>
+              <template v-else-if="item.icon === 'mine'">
+                <!-- 我的：人形轮廓，与手机端底栏图标一致 -->
+                <circle cx="12" cy="8" r="4" />
+                <path d="M4.5 20.5c0-3.9 3.4-6 7.5-6s7.5 2.1 7.5 6" />
+              </template>
               <template v-else>
                 <circle cx="11" cy="11" r="7" />
                 <line x1="16.5" y1="16.5" x2="21" y2="21" />
@@ -147,7 +152,9 @@ const store = usePlayerStore()
 const navItems = [
   { path: '/', name: '首页', icon: 'discover' },
   { path: '/charts', name: '排行榜', icon: 'charts' },
-  { path: '/search', name: '搜索', icon: 'search' }
+  { path: '/search', name: '搜索', icon: 'search' },
+  // 我的：本地音乐与收藏入口，平板顶栏排在最右侧
+  { path: '/mine', name: '我的', icon: 'mine' }
 ]
 
 // APK 内不显示下载按钮（用户已在用 APK）

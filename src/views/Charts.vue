@@ -79,6 +79,23 @@
           <span class="col-action">
             <button class="action-btn play-btn" @click="store.playSong(song)" title="播放">&#x25B6;</button>
             <button class="action-btn add-btn" @click="store.addToPlaylist(song)" title="添加到播放列表">&#x2795;</button>
+            <!-- 下载到本地：转圈=下载中，绿勾=已入本地音乐，红叉=失败可重试 -->
+            <button class="action-btn dl-btn" :class="'dl-' + dlStateOf(song.id)" :disabled="dlStateOf(song.id) === 'loading'" :title="dlTitleOf(song.id)" @click="onDownload(song)">
+              <svg v-if="dlStateOf(song.id) === 'loading'" class="dl-icon spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                <path d="M21 12a9 9 0 1 1-6.2-8.56" />
+              </svg>
+              <svg v-else-if="dlStateOf(song.id) === 'done'" class="dl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+              <svg v-else-if="dlStateOf(song.id) === 'error'" class="dl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+              <svg v-else class="dl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="3" x2="12" y2="15" />
+              </svg>
+            </button>
             <button class="action-btn fav-btn" :class="favClass(song.id)" @click="toggleFav(song)" title="收藏"><span class="fav-heart">&#x2665;</span></button>
           </span>
         </div>
@@ -96,7 +113,8 @@ import { useRoute } from 'vue-router'
 import { usePlayerStore } from '../stores/player'
 import { platforms, platformColors } from '../data/platforms'
 import { fetchCharts } from '../services/api'
-import { getFavorites, addFavorite, removeFavorite } from '../utils/storage'
+import { getFavorites, addFavorite, removeFavorite, getDownloads } from '../utils/storage'
+import { downloadSongToLocal } from '../utils/localMusic'
 import HutaoLoading from '../components/HutaoLoading.vue'
 
 const route = useRoute()
@@ -220,6 +238,8 @@ onMounted(() => {
   loadPlatform(activePlatform.value)
   // 异步加载已收藏列表，初始化收藏按钮状态
   getFavorites().then(list => { favList.value = list }).catch(() => {})
+  // 初始化每行"已下载"标记
+  refreshDownloaded()
 })
 
 // 收藏状态版本号：点击收藏后 +1 触发 isFav 重算，保证按钮状态实时刷新
@@ -258,6 +278,47 @@ async function toggleFav(song) {
   clearTimeout(favAnimTimers[song.id])
   favAnimTimers[song.id] = setTimeout(() => { favAnim[song.id] = '' }, 800)
 }
+
+// ---------- 下载到本地 ----------
+// 已下载歌曲 id 集合（挂载/下载变更时刷新）+ 每行临时状态（loading/error）
+const downloadedIds = ref(new Set())
+const dlAnim = reactive({})
+const dlTimers = {}
+
+async function refreshDownloaded() {
+  try {
+    const list = await getDownloads()
+    downloadedIds.value = new Set(list.map(r => r.id))
+  } catch { /* IndexedDB 不可用时全部按可下载处理 */ }
+}
+
+// 行状态：临时态（下载中/失败）优先，否则看是否已下载
+function dlStateOf(songId) {
+  return dlAnim[songId] || (downloadedIds.value.has(songId) ? 'done' : 'idle')
+}
+
+function dlTitleOf(songId) {
+  return { idle: '下载到本地', loading: '正在下载…', done: '已保存到本地音乐', error: '下载失败，点击重试' }[dlStateOf(songId)]
+}
+
+async function onDownload(song) {
+  const state = dlStateOf(song.id)
+  if (state === 'loading' || state === 'done') return
+  dlAnim[song.id] = 'loading'
+  try {
+    await downloadSongToLocal(song, localStorage.getItem('playQuality') || 'standard')
+    delete dlAnim[song.id]
+    await refreshDownloaded()
+    store.touchDlVersion()
+  } catch {
+    dlAnim[song.id] = 'error'
+    clearTimeout(dlTimers[song.id])
+    dlTimers[song.id] = setTimeout(() => { delete dlAnim[song.id] }, 2500)
+  }
+}
+
+// 其他入口（播放条/歌曲卡/我的页）下载或删除后同步本列表标记
+watch(() => store.dlVersion, refreshDownloaded)
 </script>
 
 <style scoped>
@@ -533,7 +594,7 @@ async function toggleFav(song) {
 .col-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; }
 .col-artist { width: 150px; color: var(--text-secondary); flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .col-duration { width: 58px; color: var(--text-muted); text-align: right; flex-shrink: 0; font-variant-numeric: tabular-nums; }
-.col-action { width: 108px; display: flex; gap: 2px; flex-shrink: 0; opacity: 0.35; transition: opacity 0.2s; }
+.col-action { width: 134px; display: flex; gap: 2px; flex-shrink: 0; opacity: 0.35; transition: opacity 0.2s; }
 
 .chart-row:hover .col-action {
   opacity: 1;
@@ -633,6 +694,19 @@ async function toggleFav(song) {
 .action-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
 .play-btn:hover { color: #fff; background: var(--accent); }
 .add-btn:hover { color: #10b981; }
+
+/* 下载按钮：与歌曲卡一致的三态反馈（转圈/绿勾/红叉） */
+.dl-btn .dl-icon { width: 15px; height: 15px; }
+.dl-btn:hover:not(:disabled) { color: var(--accent); background: var(--accent-softer); }
+.dl-btn.dl-loading { color: var(--accent); cursor: default; }
+.dl-btn.dl-done { color: #22c55e; }
+.dl-btn.dl-done:hover { color: #22c55e; background: rgba(34, 197, 94, 0.1); }
+.dl-btn.dl-error { color: #ef4444; }
+.dl-icon.spin { animation: chart-dl-spin 0.9s linear infinite; }
+
+@keyframes chart-dl-spin {
+  to { transform: rotate(360deg); }
+}
 .fav-btn.favorited { color: #ef4444; }
 
 .no-result {
@@ -763,7 +837,7 @@ async function toggleFav(song) {
 
   .col-rank { width: 28px; }
   .col-cover { width: 42px; }
-  .col-action { width: 88px; opacity: 1; gap: 0; }
+  .col-action { width: 116px; opacity: 1; gap: 0; }
 
   .rank-badge {
     width: 24px;
@@ -807,7 +881,7 @@ async function toggleFav(song) {
 
   .col-rank { width: 24px; }
   .col-cover { width: 38px; }
-  .col-action { width: 58px; }
+  .col-action { width: 87px; }
 
   .col-cover img.row-cover {
     width: 38px;
