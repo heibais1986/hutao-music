@@ -46,6 +46,7 @@ export function superxEnabled() {
  * @param {string} s.album    专辑（可空）
  * @param {string} s.cover    封面绝对地址（http/https，原生负责下载）
  * @param {boolean} s.playing 是否正在播放
+ * @param {boolean} s.ended   是否自然播完（与主动暂停区分，供系统媒体会话使用）
  * @param {number} s.position 当前进度（秒）
  * @param {number} s.duration 总时长（秒，可缺省；metadata 未就绪时为 NaN/Infinity，原生按未知处理）
  */
@@ -58,6 +59,7 @@ export function nativeUpdateState(s) {
   if (cover.startsWith('//')) cover = 'https:' + cover // 协议相对地址：原生没有 document 可继承协议
   if (!/^https?:\/\//i.test(cover)) cover = ''
   const playing = !!s.playing
+  const ended = !!s.ended && !playing
   const title = s.title || ''
   const artist = s.artist || ''
   const album = s.album || ''
@@ -66,7 +68,8 @@ export function nativeUpdateState(s) {
   // 原子岛开关纳入签名：用户在设置面板里切换后要立刻生效，不能等节流窗口
   const superx = superxEnabled()
   // 签名不含进度：播放中进度每秒变化，纳入会导致通知每秒重建
-  const signature = `${title}|${artist}|${album}|${cover}|${playing}|${duration}|${superx}`
+  // 结束态也纳入签名：必须突破进度节流，立即把状态栏图标和系统媒体会话切到停止态
+  const signature = `${title}|${artist}|${album}|${cover}|${playing}|${ended}|${duration}|${superx}`
   const now = Date.now()
   const keyChanged = signature !== lastSignature
   // 节流：内容未变时最多每 15 秒同步一次进度（用于锁屏/系统面板的时间位置），内容变了立刻推
@@ -80,6 +83,7 @@ export function nativeUpdateState(s) {
     album,
     cover,
     playing,
+    ended,
     position: Number(s.position) || 0,
     duration,
     superxEnabled: superx

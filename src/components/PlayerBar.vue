@@ -591,11 +591,20 @@ function updateLyrics() {
 }
 
 function onEnded() {
+  // 单曲循环只重置进度；其他模式先明确通知系统“已结束”，再决定是否自动切下一首。
+  // 不能只依赖 isPlaying：自然结束时它可能仍为 true，必须结合 audio.ended 推送停止态。
+  store.currentTime = store.duration
   if (store.playMode === 'loop') {
     audio.currentTime = 0
     audio.play()
+    store.isPlaying = true
+    pushNativeState()
   } else {
-    store.playNext()
+    store.isPlaying = false
+    pushNativeState()
+    store.persistPlayback()
+    // 单曲循环由 loop 模式负责；顺序/随机列表只有一首时自然结束应停止，不能把同一首当“下一首”
+    if (store.playlist.length > 1) store.playNext()
   }
 }
 
@@ -668,6 +677,8 @@ function pushNativeState() {
     album: song ? song.album || '胡桃音悦' : '',
     cover: song && song.cover ? toAbsolute(song.cover) : '',
     playing: store.isPlaying,
+    // audio.ended 才能区分“自然播完”和“用户暂停”，原生据此切 STOPPED/PAUSED 及状态栏图标
+    ended: !!audio?.ended,
     // 元数据未就绪时 audio.currentTime 还是 0，用已恢复的 store.currentTime 兜底，
     // 避免通知栏/锁屏在后台恢复瞬间把进度显示成 0。
     position: audio && audio.readyState > 0 ? audio.currentTime : store.currentTime,

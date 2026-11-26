@@ -140,6 +140,8 @@ public class MediaPlaybackService extends Service {
     private static volatile String sAlbum = "";
     private static volatile String sCover = "";
     private static volatile boolean sPlaying = false;
+    // 自然播完与主动暂停分开：系统媒体会话在结束态应使用 STATE_STOPPED，通知也才能正确回到播放图标
+    private static volatile boolean sEnded = false;
     private static volatile long sPositionMs = 0;
     // 歌曲总时长（毫秒）：JS 传来，<=0 表示网页还没拿到 metadata。
     // 之前固定写 -1，系统媒体面板/原子岛进度环无法显示总时长，这里改为真实值。
@@ -336,7 +338,8 @@ public class MediaPlaybackService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
         Notification.Builder builder = newBaseBuilder()
-                .setSmallIcon(R.drawable.ic_media_play)
+                // 状态栏小图标必须跟随播控状态；写死音符会在暂停/播完后仍显示“正在播放”
+                .setSmallIcon(sPlaying ? R.drawable.ic_media_pause : R.drawable.ic_media_play)
                 // 无歌曲信息时回退为应用名，避免通知内容空白
                 .setContentTitle(sTitle.isEmpty() ? "胡桃音悦" : sTitle)
                 .setContentText(sArtist.isEmpty()
@@ -422,7 +425,8 @@ public class MediaPlaybackService extends Service {
      * 无歌曲时不展示岛，避免桌面出现一条没有意义的「胡桃音悦」胶囊。
      */
     private boolean superxWanted() {
-        return isVivoRom() && sSuperxEnabled && !sTitle.isEmpty();
+        // 播完即收起原子岛/胶囊；暂停仍保留控制入口，不能把暂停误当成结束
+        return isVivoRom() && sSuperxEnabled && !sTitle.isEmpty() && !sEnded;
     }
 
     /**
@@ -565,7 +569,8 @@ public class MediaPlaybackService extends Service {
         String artist = sArtist.isEmpty() ? "正在播放" : sArtist;
 
         Notification.Builder builder = newBaseBuilder(SUPERX_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_media_play)
+                // 与 MediaStyle 通知保持一致，暂停/结束时状态栏不能残留播放态图标
+                .setSmallIcon(sPlaying ? R.drawable.ic_media_pause : R.drawable.ic_media_play)
                 .setContentTitle(title)
                 .setContentText(artist)
                 .setContentIntent(contentPendingIntent())
@@ -670,6 +675,9 @@ public class MediaPlaybackService extends Service {
         }
         mediaSession.setMetadata(md.build());
 
+        // 结束与暂停是两种系统状态：前者速度必须为 0，且 ACTION_PLAY 可重新开始当前曲目
+        int state = sPlaying ? PlaybackState.STATE_PLAYING
+                : (sEnded ? PlaybackState.STATE_STOPPED : PlaybackState.STATE_PAUSED);
         mediaSession.setPlaybackState(new PlaybackState.Builder()
                 .setActions(PlaybackState.ACTION_PLAY
                         | PlaybackState.ACTION_PAUSE
@@ -677,8 +685,7 @@ public class MediaPlaybackService extends Service {
                         | PlaybackState.ACTION_SKIP_TO_NEXT
                         | PlaybackState.ACTION_SKIP_TO_PREVIOUS
                         | PlaybackState.ACTION_SEEK_TO)
-                .setState(sPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
-                        sPositionMs, 1.0f)
+                .setState(state, sPositionMs, sPlaying ? 1.0f : 0.0f)
                 .build());
     }
 
@@ -689,16 +696,18 @@ public class MediaPlaybackService extends Service {
      *
      * durationMs / superxEnabled 为 1.1.0 新增参数：
      * 前者是歌曲总时长（毫秒，<=0 表示网页还没拿到 metadata），后者是原子岛开关。
+     * ended 为 1.2.1 新增参数：自然播完时传 true，用于区分系统 STOPPED 与用户 PAUSED。
      * 前端保持向后兼容：老参数含义不变，新参数缺省时取保守默认值。
      */
     public static void pushState(Context ctx, String title, String artist, String album,
                                  String cover, boolean playing, long positionMs,
-                                 long durationMs, boolean superxEnabled) {
+                                 long durationMs, boolean superxEnabled, boolean ended) {
         sTitle = title == null ? "" : title;
         sArtist = artist == null ? "" : artist;
         sAlbum = album == null ? "" : album;
         sCover = cover == null ? "" : cover;
         sPlaying = playing;
+        sEnded = ended && !playing;
         sPositionMs = positionMs;
         sDurationMs = durationMs;
         sSuperxEnabled = superxEnabled;
