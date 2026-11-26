@@ -200,7 +200,7 @@ import { getSongUrl, getLyrics } from '../services/api'
 import { toAbsolute } from '../services/api'
 import { downloadSongToLocal, resolveLocalPlayUrl } from '../utils/localMusic'
 import { initAudioGraph, enableSpectrumGraph, setGraphVolume, resumeAudio, setSpectrumActive, registerCanvas, isGraphActive } from '../utils/spectrum'
-import { nativeUpdateState, registerNativeMediaCommands, unregisterNativeMediaCommands } from '../utils/nativeMedia'
+import { nativeUpdateState, nativeSetPlaybackActive, registerNativeMediaCommands, unregisterNativeMediaCommands, isNativeApp } from '../utils/nativeMedia'
 import Playlist from './Playlist.vue'
 import AudioVisualizer from './AudioVisualizer.vue'
 
@@ -329,7 +329,8 @@ async function setQuality(q) {
         if (seq === loadSeq && t > 0) audio.currentTime = t
       }, { once: true })
       downloadUrl.value = (res.directUrl && res.url) || playUrl
-      if (wasPlaying) audio.play().catch(() => {})
+      // 切音质也要经过焦点门禁；等待或失败由统一播放入口同步状态。
+      if (wasPlaying) playAudio()
     }
   }
 }
@@ -413,6 +414,18 @@ const playModeText = computed(() => {
 const playFailedToast = ref(false)
 let playFailedTimer = null
 let audio = null
+// 区分用户主动暂停与电话/其他应用触发的音频暂停；程序主动 pause 产生的事件不能误判为中断
+let intentionalPauseCount = 0
+let resumeAfterInterruption = false
+let resumeRetryTimer = null
+let resumeStableTimer = null
+let resumeRetryAttempt = 0
+// 原生音频焦点是否允许发声；网页端没有该桥接时恒为 true
+let nativeAudioFocusGranted = true
+// 焦点回调可能早于 Plugin Promise 返回：用序号丢弃过时的获焦结果，避免把已归还的焦点误置为 false
+let nativeFocusRequestSeq = 0
+const RESUME_RETRY_DELAYS = [600, 1400, 3000, 5000]
+const RESUME_MAX_ATTEMPTS = 10
 let unregisterMiniSpec = null
 // 进度落盘节流：timeupdate 约每秒 4 次，不必每次都写 localStorage。
 let lastPersistAt = 0
@@ -421,6 +434,8 @@ let lastPersistAt = 0
 function showPlayFailed() {
   if (playFailedTimer) clearTimeout(playFailedTimer)
   store.isPlaying = false
+  // 播放地址失效不是可自动恢复的焦点中断，清掉续播标记避免失败后反复抢焦点
+  clearInterruptionResume()
   playFailedToast.value = true
   playFailedTimer = setTimeout(() => {
     playFailedToast.value = false
@@ -461,7 +476,8 @@ function onAudioError() {
   audio.addEventListener('loadedmetadata', () => {
     if (seq === loadSeq && t > 0) audio.currentTime = t
   }, { once: true })
-  audio.play().catch(() => {})
+  // 回退地址同样先确认音频焦点，避免网络恢复时与通话/其他播放器抢声音。
+  playAudio()
 }
 
 function initAudio() {
@@ -477,6 +493,8 @@ function initAudio() {
   setGraphVolume(store.volume)
   setSpectrumActive(store.isPlaying)
   audio.addEventListener('timeupdate', updateLyrics)
+  audio.addEventListener('play', onAudioPlay)
+  audio.addEventListener('pause', onAudioPause)
   audio.addEventListener('ended', onEnded)
   audio.addEventListener('error', onAudioError)
   audio.addEventListener('loadedmetadata', () => {
@@ -484,6 +502,9 @@ function initAudio() {
   })
   // 后台回来时若状态是播放中但音频暂停/失效，自动恢复或重新取址。
   document.addEventListener('visibilitychange', onVisibilityChange)
+  // App 从电话/其他应用返回时，部分 WebView 只触发 focus/pageshow，不触发 visibilitychange
+  window.addEventListener('focus', onWindowFocus)
+  window.addEventListener('pageshow', onWindowFocus)
   // pagehide/beforeunload 覆盖 WebView 重载、页面跳转等 visibilitychange 不一定触发的场景。
   window.addEventListener('pagehide', saveProgressOnHide)
   window.addEventListener('beforeunload', saveProgressOnHide)
@@ -526,6 +547,182 @@ function registerMiniSpectrum() {
   setSpectrumActive(store.isPlaying)
 }
 
+// 清除中断续播标记与所有重试定时器；用户主动暂停/切歌/播放失败时调用
+function clearInterruptionResume() {
+  resumeAfterInterruption = false
+  resumeRetryAttempt = 0
+  if (resumeRetryTimer) {
+    clearTimeout(resumeRetryTimer)
+    resumeRetryTimer = null
+  }
+  if (resumeStableTimer) {
+    clearTimeout(resumeStableTimer)
+    resumeStableTimer = null
+  }
+}
+
+// 程序主动暂停音频：pause 事件是异步派发的，用计数抵消，避免被误判成系统中断
+function pauseAudioInternally() {
+  if (!audio) return
+  if (!audio.paused) intentionalPauseCount++
+  audio.pause()
+}
+
+// 所有发声入口统一先申请原生焦点；延迟获焦时只等待回调，绝不反复 play 抢占其他应用。
+// 返回 playing/waiting/focus-denied/failed/stale/cancelled，供加载与续播路径区分处理。
+async function playAudio() {
+  if (!audio) return 'failed'
+  const seq = loadSeq
+  if (isNativeApp()) {
+    const focusSeq = ++nativeFocusRequestSeq
+    const focus = await nativeSetPlaybackActive(true)
+    if (seq !== loadSeq || focusSeq !== nativeFocusRequestSeq) return 'stale'
+    if (!focus.granted) {
+      nativeAudioFocusGranted = false
+      if (!focus.delayed) {
+        clearInterruptionResume()
+        if (store.isPlaying) store.isPlaying = false
+        pushNativeState()
+        return 'focus-denied'
+      }
+      return 'waiting'
+    }
+    nativeAudioFocusGranted = true
+  }
+  // 等待焦点期间用户可能已暂停或切歌，不能再把旧请求恢复出声。
+  if (seq !== loadSeq || (!store.isPlaying && !resumeAfterInterruption)) return 'cancelled'
+  try {
+    await audio.play()
+    return 'playing'
+  } catch {
+    return 'failed'
+  }
+}
+
+// 音频真正开始播放：以媒体元素为准纠正 UI，并确认自动续播已经稳定成功
+function onAudioPlay() {
+  if (!audio || !store.currentSong || audio.ended) return
+  if (!store.isPlaying) store.isPlaying = true
+  if (resumeAfterInterruption && !resumeStableTimer) {
+    // 焦点刚恢复时 play 可能立刻再次被打断，延迟确认，避免过早清除重试标记
+    resumeStableTimer = setTimeout(() => {
+      resumeStableTimer = null
+      if (audio && !audio.paused && !audio.ended && store.currentSong) {
+        clearInterruptionResume()
+        store.isPlaying = true
+        store.persistPlayback()
+        pushNativeState()
+      }
+    }, 800)
+  }
+  pushNativeState()
+}
+
+// 电话/其他应用夺走音频焦点时，WebView 会暂停媒体元素但未必修改 Pinia 状态。
+// 这里监听真实 pause 事件，立即把 UI 和 Android 通知改为暂停，并保留断点等待自动续播。
+function onAudioPause() {
+  if (!audio) return
+  if (intentionalPauseCount > 0) {
+    intentionalPauseCount--
+    return
+  }
+  // 媒体元素被系统暂停时 Pinia 可能仍为 true；以真实 pause 事件为准立即同步 UI 与通知
+  if (!markPlaybackInterrupted()) return
+  scheduleInterruptionResume()
+}
+
+// 按递增间隔重试续播：仅网页端在焦点事件缺失时兜底；原生端必须等 AudioManager 明确归还焦点
+function scheduleInterruptionResume() {
+  if (!resumeAfterInterruption || resumeRetryTimer || resumeStableTimer) return
+  if (isNativeApp() || document.hidden || resumeRetryAttempt >= RESUME_MAX_ATTEMPTS) return
+  const delay = RESUME_RETRY_DELAYS[Math.min(resumeRetryAttempt, RESUME_RETRY_DELAYS.length - 1)]
+  resumeRetryTimer = setTimeout(() => {
+    resumeRetryTimer = null
+    resumeInterruptedAudio()
+  }, delay)
+}
+
+// 从保存的断点继续播放；原生焦点未归还时不调用 play，避免反复抢占其他应用的音频
+function resumeInterruptedAudio() {
+  if (!resumeAfterInterruption || !audio || !store.currentSong || document.hidden) return
+  if (isNativeApp() && !nativeAudioFocusGranted) return
+  resumeRetryAttempt++
+  if (audio.error || !audio.src) {
+    loadSong(store.currentSong, {
+      resumeTime: store.currentTime,
+      autoplay: true,
+      forceRefresh: true
+    })
+    return
+  }
+  resumeAudio()
+  playAudio().then(status => {
+    if (status !== 'failed' || !resumeAfterInterruption) return
+    store.isPlaying = false
+    pushNativeState()
+    // 网页端用有界重试兜底；原生端失败后只等系统焦点回调，不主动抢焦点。
+    scheduleInterruptionResume()
+  })
+}
+
+// 电话/其他应用夺走焦点：先保存断点并标记续播，再暂停真实音频与 UI
+function markPlaybackInterrupted() {
+  if (!audio || !store.currentSong || audio.ended || audio.error) return false
+  // 用户主动暂停后即使收到焦点回调也不能被重新标记为“待续播”；加载中则允许保留续播意图。
+  if (!store.isPlaying && !resumeAfterInterruption) return false
+  store.currentTime = audio.currentTime
+  resumeAfterInterruption = true
+  if (resumeStableTimer) {
+    clearTimeout(resumeStableTimer)
+    resumeStableTimer = null
+  }
+  if (store.isPlaying) store.isPlaying = false
+  store.persistPlayback()
+  pushNativeState()
+  return true
+}
+
+// 原生焦点归还后才续播；永久失去焦点只暂停，不自动抢回
+function onNativeAudioFocusChange(change) {
+  // 先让所有等待中的 Plugin Promise 失效，焦点回调自己决定是否重新发起播放。
+  nativeFocusRequestSeq++
+  const granted = typeof change === 'object' && change !== null ? !!change.granted : !!change
+  const transient = typeof change === 'object' && change !== null ? change.transient !== false : true
+  nativeAudioFocusGranted = granted
+  if (!granted) {
+    const interrupted = markPlaybackInterrupted()
+    // 永久失去焦点（如视频应用接管）清掉续播意图；瞬时丢失才保留到 GAIN。
+    if (!transient) clearInterruptionResume()
+    if (interrupted) pauseAudioInternally()
+    return
+  }
+  if (document.hidden) return
+  // 延迟获焦可能发生在首次播放阶段，此时没有 pause 事件，但 store 仍希望播放。
+  if (!resumeAfterInterruption && store.isPlaying && audio && audio.paused
+      && !audio.ended && !audio.error && audio.src) {
+    resumeAfterInterruption = true
+    store.currentTime = audio.currentTime
+  }
+  if (!resumeAfterInterruption) return
+  resumeRetryAttempt = 0
+  resumeInterruptedAudio()
+}
+
+// App 恢复前台时优先处理音频中断；visibilitychange/focus/pageshow 三种信号互为补充
+function onWindowFocus() {
+  if (!audio || document.hidden) return
+  if (resumeAfterInterruption) {
+    // 真正重新获得前台焦点后重置退避，确保长时间电话结束后能立即重试
+    resumeRetryAttempt = 0
+    resumeInterruptedAudio()
+    return
+  }
+  if (store.isPlaying && audio.paused && !audio.ended && !audio.error && audio.src) {
+    // 兜底：系统暂停事件丢失时，先建立统一的中断标记，再受原生焦点门禁控制续播。
+    if (markPlaybackInterrupted()) resumeInterruptedAudio()
+  }
+}
+
 function onVisibilityChange() {
   if (!audio) return
   if (document.hidden) {
@@ -535,19 +732,8 @@ function onVisibilityChange() {
     return
   }
   resumeAudio()
-  if (!store.isPlaying) return
-  // 回到前台时若音频已报错/源丢失，重新取址续播；只是被系统暂停则直接 play。
-  if (audio.error || !audio.src) {
-    if (store.currentSong) {
-      loadSong(store.currentSong, { resumeTime: store.currentTime, autoplay: true, forceRefresh: true })
-    }
-  } else if (audio.paused) {
-    audio.play().catch(() => {
-      if (store.currentSong) {
-        loadSong(store.currentSong, { resumeTime: store.currentTime, autoplay: true, forceRefresh: true })
-      }
-    })
-  }
+  // 与 focus/pageshow 共用同一恢复入口，避免绕过焦点门禁直接调用 play。
+  onWindowFocus()
 }
 
 // 页面隐藏/卸载前保存进度；网络恢复时若正在播放但音频已失效，重新取址续播。
@@ -591,14 +777,19 @@ function updateLyrics() {
 }
 
 function onEnded() {
+  // 自然结束不是焦点中断，先清掉续播任务，避免 ended 后又被自动拉回播放
+  clearInterruptionResume()
   // 单曲循环只重置进度；其他模式先明确通知系统“已结束”，再决定是否自动切下一首。
   // 不能只依赖 isPlaying：自然结束时它可能仍为 true，必须结合 audio.ended 推送停止态。
   store.currentTime = store.duration
   if (store.playMode === 'loop') {
     audio.currentTime = 0
-    audio.play()
     store.isPlaying = true
     pushNativeState()
+    // 单曲循环重新发声也必须服从焦点门禁；失败时由统一入口把 UI 拉回暂停。
+    playAudio().then(status => {
+      if (status === 'failed') store.isPlaying = false
+    })
   } else {
     store.isPlaying = false
     pushNativeState()
@@ -690,7 +881,12 @@ function pushNativeState() {
 
 // 注册原生命令入口：通知按钮/锁屏/线控的点击由原生 eval 回调到这里，交给 store 执行真正的播控
 function setupNativeMedia() {
-  registerNativeMediaCommands((cmd) => {
+  registerNativeMediaCommands((cmd, arg) => {
+    // 焦点回调由原生直接通知，处理函数内部已同步 UI/通知，不能再走后面的旧状态推送。
+    if (cmd === 'audioFocusChange') {
+      onNativeAudioFocusChange(arg)
+      return
+    }
     switch (cmd) {
       case 'play':
         if (!store.isPlaying) store.togglePlay()
@@ -742,7 +938,7 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
   store.currentLyricIndex = -1
   downloadUrl.value = ''
   // 先停掉旧音频并清空 src，中断旧歌缓冲，避免恢复/暂停后再播时把旧歌播出来。
-  audio.pause()
+  pauseAudioInternally()
   audio.removeAttribute('src')
   audio.load()
   if (localBlobUrl) {
@@ -832,7 +1028,7 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
     return
   }
 
-  audio.pause()
+  pauseAudioInternally()
   const playUrl = direct || url
   fallbackProxyUrl = direct && url !== direct ? url : ''
   fallbackSeq = seq
@@ -853,10 +1049,12 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
   downloadUrl.value = song.local ? '' : ((direct && url) || playUrl)
   if (autoplay) {
     store.isPlaying = true
-    audio.play().catch(() => {
-      // 播放被拒绝/失败时把状态置回暂停，用户再次点击播放会走重新取址重试。
-      if (seq === loadSeq) store.isPlaying = false
-    })
+    const status = await playAudio()
+    // 播放被拒绝/失败时把状态置回暂停；若正处于中断续播，保留标记交给焦点恢复重试。
+    if (seq === loadSeq && status === 'failed') {
+      store.isPlaying = false
+      if (resumeAfterInterruption) scheduleInterruptionResume()
+    }
   } else {
     store.isPlaying = false
   }
@@ -872,6 +1070,8 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
 }
 
 watch(() => store.currentSong, (song) => {
+  // 用户切歌/清空列表时，上一首的中断续播任务立即失效
+  clearInterruptionResume()
   loadSong(song, { autoplay: true })
 }, { immediate: true })
 
@@ -884,16 +1084,26 @@ watch(() => store.isPlaying, (playing) => {
     if ((!audio.src || audio.error) && store.currentSong) {
       loadSong(store.currentSong, { resumeTime: store.currentTime, autoplay: true, forceRefresh: true })
     } else if (audio.src) {
-      audio.play().catch(() => {
+      const seq = loadSeq
+      playAudio().then(status => {
+        if (seq !== loadSeq || status !== 'failed') return
         store.isPlaying = false
+        // 中断续播失败时保留断点等焦点回调/网页重试，不反复重新取地址。
+        if (resumeAfterInterruption) {
+          scheduleInterruptionResume()
+          return
+        }
         if (store.currentSong) {
           loadSong(store.currentSong, { resumeTime: store.currentTime, autoplay: true, forceRefresh: true })
         }
       })
     }
   } else {
+    // 中断回调会先把 isPlaying 置 false 并设置续播标记，这里不能把它当作用户主动暂停清掉
+    if (!resumeAfterInterruption) clearInterruptionResume()
+    if (isNativeApp() && !resumeAfterInterruption) nativeSetPlaybackActive(false)
     setSpectrumActive(false)
-    audio.pause()
+    pauseAudioInternally()
     store.persistPlayback()
   }
 })
@@ -1100,6 +1310,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  // 销毁时取消所有续播任务并释放原生焦点，防止延迟回调引用已销毁组件。
+  clearInterruptionResume()
+  if (isNativeApp()) nativeSetPlaybackActive(false)
   if (playFailedTimer) clearTimeout(playFailedTimer)
   if (unregisterMiniSpec) unregisterMiniSpec()
   // 组件销毁前保存进度，避免路由切换/WebView 重载丢失续播位置。
@@ -1110,6 +1323,8 @@ onUnmounted(() => {
   window.removeEventListener('hutao-native-refresh', pushNativeState)
   document.removeEventListener('click', onDocClick)
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('focus', onWindowFocus)
+  window.removeEventListener('pageshow', onWindowFocus)
   window.removeEventListener('pagehide', saveProgressOnHide)
   window.removeEventListener('beforeunload', saveProgressOnHide)
   window.removeEventListener('online', onNetworkOnline)
@@ -1120,7 +1335,7 @@ onUnmounted(() => {
   document.removeEventListener('click', onFirstGesture)
   document.removeEventListener('touchstart', onFirstGesture)
   if (audio) {
-    audio.pause()
+    pauseAudioInternally()
     audio = null
   }
 })

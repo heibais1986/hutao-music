@@ -90,9 +90,16 @@ export function nativeUpdateState(s) {
   }).catch(() => {})
 }
 
+// 播放/主动暂停时申请或释放原生音频焦点；返回值 granted 表示可立即播放，delayed 表示等待系统回调
+export function nativeSetPlaybackActive(active) {
+  const p = plugin()
+  if (!p || typeof p.setPlaybackActive !== 'function') return Promise.resolve({ granted: true, delayed: false })
+  return p.setPlaybackActive({ active: !!active }).catch(() => ({ granted: false, delayed: false }))
+}
+
 /**
- * 注册原生 → 网页的命令入口（通知按钮 / 锁屏 / 线控）。
- * @param {(cmd: 'play'|'pause'|'playPause'|'next'|'prev', arg: number) => void} handler
+ * 注册原生 → 网页的命令入口（通知按钮 / 锁屏 / 线控 / 音频焦点变化）。
+ * @param {(cmd: string, arg: number|object) => void} handler
  */
 export function registerNativeMediaCommands(handler) {
   // 命名为 __hutao 前缀：原生侧 Bridge.eval 硬编码调用同名全局函数

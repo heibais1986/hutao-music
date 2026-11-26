@@ -1,6 +1,11 @@
 package com.hutao.music;
 
+import android.content.Context;
 import android.content.Intent;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.os.Build;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -32,6 +37,44 @@ public class MusicControlPlugin extends Plugin {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
+    // 网页音频之外再持有一份焦点请求：WebView 只负责暂停媒体，无法可靠通知前端何时应续播。
+    // 瞬时丢失保留请求，AUDIOFOCUS_GAIN 时再恢复；永久丢失立即放弃，避免抢走其他应用的声音。
+    private AudioManager audioManager;
+    private AudioFocusRequest audioFocusRequest;
+    private boolean playbackActive = false;
+    private boolean audioFocusGranted = false;
+    private boolean audioFocusDelayed = false;
+    private final AudioManager.OnAudioFocusChangeListener audioFocusListener = focusChange -> {
+        boolean granted = focusChange == AudioManager.AUDIOFOCUS_GAIN;
+        boolean transientLoss = focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+                || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK;
+        synchronized (this) {
+            if (!granted) {
+                audioFocusGranted = false;
+                if (transientLoss) {
+                    // 保留延迟获焦资格：电话结束后系统会主动归还焦点，不需要前端定时抢焦点。
+                    audioFocusDelayed = true;
+                } else {
+                    audioFocusDelayed = false;
+                    playbackActive = false;
+                    abandonAudioFocusLocked();
+                }
+            } else {
+                if (!playbackActive) return;
+                audioFocusGranted = true;
+                audioFocusDelayed = false;
+            }
+        }
+        if (!granted) {
+            // 不等待可能被后台冻结的 WebView：原生先立刻把通知/媒体会话改成暂停态。
+            MediaPlaybackService.pushInterruptedState(getContext());
+        }
+        JSObject arg = new JSObject();
+        arg.put("granted", granted);
+        arg.put("transient", granted || transientLoss);
+        dispatchToWeb("audioFocusChange", arg);
+    };
+
     @Override
     public void load() {
         instance = this;
@@ -39,8 +82,93 @@ public class MusicControlPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        synchronized (this) {
+            playbackActive = false;
+            abandonAudioFocusLocked();
+        }
         if (instance == this) instance = null;
         super.handleOnDestroy();
+    }
+
+    /**
+     * 播放前申请音频焦点，主动暂停时释放。
+     * granted=true 可立即 play；delayed=true 表示电话/其他应用仍占焦点，等原生 audioFocusChange 回调。
+     */
+    @PluginMethod
+    public void setPlaybackActive(PluginCall call) {
+        boolean active = bool(call, "active");
+        JSObject result = new JSObject();
+        synchronized (this) {
+            if (!active) {
+                playbackActive = false;
+                audioFocusGranted = false;
+                audioFocusDelayed = false;
+                abandonAudioFocusLocked();
+                result.put("granted", false);
+                result.put("delayed", false);
+                call.resolve(result);
+                return;
+            }
+
+            playbackActive = true;
+            if (audioFocusGranted) {
+                result.put("granted", true);
+                result.put("delayed", false);
+                call.resolve(result);
+                return;
+            }
+            if (audioFocusDelayed) {
+                result.put("granted", false);
+                result.put("delayed", true);
+                call.resolve(result);
+                return;
+            }
+
+            if (audioManager == null) {
+                audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+            }
+            int status;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (audioFocusRequest == null) {
+                    audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                            .setAudioAttributes(new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                    .build())
+                            .setWillPauseWhenDucked(true)
+                            .setAcceptsDelayedFocusGain(true)
+                            .setOnAudioFocusChangeListener(audioFocusListener)
+                            .build();
+                }
+                status = audioManager.requestAudioFocus(audioFocusRequest);
+            } else {
+                // API 24/25 没有延迟获焦 API，使用兼容的旧式请求。
+                status = audioManager.requestAudioFocus(audioFocusListener,
+                        AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+            }
+
+            audioFocusGranted = status == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            audioFocusDelayed = status == AudioManager.AUDIOFOCUS_REQUEST_DELAYED;
+            if (status == AudioManager.AUDIOFOCUS_REQUEST_FAILED) playbackActive = false;
+            result.put("granted", audioFocusGranted);
+            result.put("delayed", audioFocusDelayed);
+            call.resolve(result);
+        }
+    }
+
+    // 同步释放本插件持有的焦点；调用方必须已持有 this 锁，避免与焦点回调并发破坏状态。
+    private void abandonAudioFocusLocked() {
+        if (audioManager == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (audioFocusRequest != null) audioManager.abandonAudioFocusRequest(audioFocusRequest);
+            } else {
+                audioManager.abandonAudioFocus(audioFocusListener);
+            }
+        } catch (Exception ignored) {
+            // 系统音频服务异常时只释放本地状态，不影响网页暂停。
+        }
+        audioFocusRequest = null;
     }
 
     /**
@@ -110,14 +238,22 @@ public class MusicControlPlugin extends Plugin {
     }
 
     /**
-     * 原生 → JS：把通知按钮 / 锁屏 / 线控命令注入网页执行。
-     * @param cmd play | pause | playPause | next | prev | seek
-     * @param arg seek 时的毫秒位置，其余命令传 0
+     * 原生 → JS：把通知按钮 / 锁屏 / 线控 / 音频焦点命令注入网页执行。
+     * @param cmd play | pause | playPause | next | prev | seek | audioFocusChange
+     * @param arg 数字位置，或原生构造的 JSObject（只含布尔值，不拼接外部字符串）
      */
     public static void dispatchToWeb(String cmd, long arg) {
+        dispatchToWeb(cmd, Long.toString(arg));
+    }
+
+    public static void dispatchToWeb(String cmd) {
+        dispatchToWeb(cmd, 0);
+    }
+
+    // 焦点回调参数由原生 JSObject 生成；命令名仍走白名单，避免网页注入。
+    public static void dispatchToWeb(String cmd, JSObject arg) {
         MusicControlPlugin p = instance;
         if (p == null || p.getBridge() == null) return;
-        // 命令经白名单过滤、参数只允许数字，避免任何字符串注入到 eval 的脚本里
         final String js = "window.__hutaoMediaCmd&&window.__hutaoMediaCmd(\"" + safeCmd(cmd) + "\"," + arg + ")";
         p.mainHandler.post(() -> {
             try {
@@ -128,8 +264,18 @@ public class MusicControlPlugin extends Plugin {
         });
     }
 
-    public static void dispatchToWeb(String cmd) {
-        dispatchToWeb(cmd, 0);
+    // 公共注入入口：只接受数字或原生 JSON，拒绝任意字符串参数。
+    private static void dispatchToWeb(String cmd, String safeArg) {
+        MusicControlPlugin p = instance;
+        if (p == null || p.getBridge() == null) return;
+        final String js = "window.__hutaoMediaCmd&&window.__hutaoMediaCmd(\"" + safeCmd(cmd) + "\"," + safeArg + ")";
+        p.mainHandler.post(() -> {
+            try {
+                p.getBridge().eval(js, null);
+            } catch (Exception ignored) {
+                // WebView 已销毁等场景：命令丢弃，前端下次同步状态时会自动纠正
+            }
+        });
     }
 
     /** 命令白名单：非法值降级为 noop，绝不拼进 eval 脚本 */
@@ -141,6 +287,7 @@ public class MusicControlPlugin extends Plugin {
             case "next":
             case "prev":
             case "seek":
+            case "audioFocusChange":
                 return cmd;
             default:
                 return "noop";
