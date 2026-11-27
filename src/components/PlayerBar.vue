@@ -665,6 +665,13 @@ function scheduleInterruptionResume() {
 function resumeInterruptedAudio() {
   if (!resumeAfterInterruption || !audio || !store.currentSong || document.hidden) return
   if (isNativeApp() && !nativeAudioFocusGranted) return
+  // 媒体已经在播就不必再恢复：可能是 Chromium 在焦点归还后自动续播，或上一轮恢复已成功。
+  // 此时若再走 playAudio 重新申请原生焦点，会把 Chromium 刚拿到的焦点顶掉，
+  // 系统随即把刚恢复的媒体元素又暂停，形成"恢复→马上暂停"的振荡。这里只纠正 UI 即可。
+  if (audio.src && !audio.paused && !audio.ended && !audio.error) {
+    if (!store.isPlaying) store.isPlaying = true
+    return
+  }
   resumeRetryAttempt++
   if (audio.error || !audio.src) {
     loadSong(store.currentSong, {
@@ -715,12 +722,20 @@ function onNativeAudioFocusChange(change) {
   // 焦点回调不等于媒体中断：Chromium 自己也会申请焦点，加载/起播阶段可能出现假丢失。
   // 只有真实 pause 事件才能改变播放 UI；是否获焦仍以系统回调为准，后续播放会重新请求。
   nativeAudioFocusGranted = granted
-  nativeFocusTransient = transient
   if (!granted) {
-    if (!transient) clearInterruptionResume()
+    // 媒体仍在播放时收到的"丢失焦点"回调不是外部中断，而是 Chromium 申请自己焦点的交接
+    // （起播/续播瞬间 Chromium 会再申请一次焦点并把原生侧请求顶掉）。
+    // 此时不能更新 transient 标记：否则下一条真实中断会被误判成永久丢失而放弃自动续播；
+    // 也不能清续播意图，交给 onAudioPlay 的稳定计时器在确认播放成功后收尾。
+    const mediaPlaying = !!(audio && audio.src && !audio.paused && !audio.ended)
+    if (!mediaPlaying) {
+      nativeFocusTransient = transient
+      if (!transient) clearInterruptionResume()
+    }
     pushNativeState()
     return
   }
+  nativeFocusTransient = transient
   if (document.hidden) return
   // 延迟获焦可能发生在首次播放阶段，此时没有 pause 事件，但 store 仍希望播放。
   if (!resumeAfterInterruption && store.isPlaying && audio && audio.paused

@@ -7,9 +7,9 @@ android {
         applicationId "com.hutao.music"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        // 1.2.3：修复起播焦点误判与切歌暂停标记残留
-        versionCode 17
-        versionName "1.2.3"
+        // 1.2.4：修复中断自动续播后又被暂停（原生与 Chromium 焦点互相抢占）
+        versionCode 18
+        versionName "1.2.4"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

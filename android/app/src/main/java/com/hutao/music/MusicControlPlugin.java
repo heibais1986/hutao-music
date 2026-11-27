@@ -109,12 +109,19 @@ public class MusicControlPlugin extends Plugin {
             }
 
             playbackActive = true;
-            if (audioFocusGranted) {
-                result.put("granted", true);
-                result.put("delayed", false);
+            // 本会话的焦点请求仍在系统排队（delayed）或已持有时，绝不能再重复申请：
+            // 音频焦点按"请求"隔离而非按应用隔离，同一应用里的第二次 requestAudioFocus
+            // 会把前一个监听器顶掉。WebView 恢复播放时 Chromium 也会自己申请焦点，
+            // 这里若再申请一次就会把 Chromium 顶掉，系统随即把刚恢复播放的媒体元素
+            // 又暂停——这正是"中断恢复后马上又暂停"的根源。
+            // 请求对象非空说明焦点仍在本会话手里，等系统回调（AUDIOFOCUS_GAIN）即可。
+            if (audioFocusRequest != null) {
+                result.put("granted", audioFocusGranted);
+                result.put("delayed", audioFocusDelayed);
                 call.resolve(result);
                 return;
             }
+            // 走到这里说明请求对象已被放弃（永久丢失/用户暂停），重新申请是必要的：
             // 上次延迟获焦可能只是 WebView 自身焦点交接留下的旧状态；用户再次播放时重新请求，
             // 电话已结束就能立即获焦，真正仍在通话中时系统会继续返回 delayed。
             if (audioManager == null) {
@@ -142,7 +149,13 @@ public class MusicControlPlugin extends Plugin {
 
             audioFocusGranted = status == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
             audioFocusDelayed = status == AudioManager.AUDIOFOCUS_REQUEST_DELAYED;
-            if (status == AudioManager.AUDIOFOCUS_REQUEST_FAILED) playbackActive = false;
+            if (status == AudioManager.AUDIOFOCUS_REQUEST_FAILED) {
+                // 申请失败说明系统没有为本请求建立排队条目，必须置空对象：
+                // 否则非空对象会让后续播放一直走"跳过申请"分支，永远拿不到焦点。
+                // 置空后下次播放会重新走完整申请流程。
+                audioFocusRequest = null;
+                playbackActive = false;
+            }
             result.put("granted", audioFocusGranted);
             result.put("delayed", audioFocusDelayed);
             call.resolve(result);
