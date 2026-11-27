@@ -415,13 +415,15 @@ const playFailedToast = ref(false)
 let playFailedTimer = null
 let audio = null
 // 区分用户主动暂停与电话/其他应用触发的音频暂停；程序主动 pause 产生的事件不能误判为中断
-let intentionalPauseCount = 0
+let intentionalPausePending = false
 let resumeAfterInterruption = false
 let resumeRetryTimer = null
 let resumeStableTimer = null
 let resumeRetryAttempt = 0
 // 原生音频焦点是否允许发声；网页端没有该桥接时恒为 true
 let nativeAudioFocusGranted = true
+// 永久失去焦点后即使 pause 事件晚到，也不能建立自动续播意图
+let nativeFocusTransient = true
 // 焦点回调可能早于 Plugin Promise 返回：用序号丢弃过时的获焦结果，避免把已归还的焦点误置为 false
 let nativeFocusRequestSeq = 0
 const RESUME_RETRY_DELAYS = [600, 1400, 3000, 5000]
@@ -561,11 +563,12 @@ function clearInterruptionResume() {
   }
 }
 
-// 程序主动暂停音频：pause 事件是异步派发的，用计数抵消，避免被误判成系统中断
+// 程序主动暂停音频：pause 事件异步派发，用短时标记抵消；清空 src 时若事件未派发也会自动复位
 function pauseAudioInternally() {
-  if (!audio) return
-  if (!audio.paused) intentionalPauseCount++
+  if (!audio || audio.paused) return
+  intentionalPausePending = true
   audio.pause()
+  setTimeout(() => { intentionalPausePending = false }, 0)
 }
 
 // 所有发声入口统一先申请原生焦点；延迟获焦时只等待回调，绝不反复 play 抢占其他应用。
@@ -622,13 +625,29 @@ function onAudioPlay() {
 // 这里监听真实 pause 事件，立即把 UI 和 Android 通知改为暂停，并保留断点等待自动续播。
 function onAudioPause() {
   if (!audio) return
-  if (intentionalPauseCount > 0) {
-    intentionalPauseCount--
+  if (intentionalPausePending) {
+    intentionalPausePending = false
     return
   }
   // 媒体元素被系统暂停时 Pinia 可能仍为 true；以真实 pause 事件为准立即同步 UI 与通知
   if (!markPlaybackInterrupted()) return
-  scheduleInterruptionResume()
+  // 焦点回调可能先于 pause 事件到达；永久丢失时这里不能再建立续播意图。
+  if (isNativeApp() && !nativeFocusTransient) clearInterruptionResume()
+  else if (isNativeApp() && !nativeAudioFocusGranted) resyncNativeFocusAfterPause()
+  else scheduleInterruptionResume()
+}
+
+// Chromium 可能已接管焦点，导致原生监听收不到后续 GAIN；真实暂停后补登一次焦点请求。
+// 只申请焦点不调用 play，系统仍在通话时返回 delayed，等明确的 GAIN 回调再续播。
+function resyncNativeFocusAfterPause() {
+  if (!resumeAfterInterruption || nativeAudioFocusGranted) return
+  const focusSeq = ++nativeFocusRequestSeq
+  nativeSetPlaybackActive(true).then(focus => {
+    if (focusSeq !== nativeFocusRequestSeq || !resumeAfterInterruption) return
+    nativeAudioFocusGranted = !!focus.granted
+    if (nativeAudioFocusGranted) resumeInterruptedAudio()
+    else if (!focus.delayed) clearInterruptionResume()
+  })
 }
 
 // 按递增间隔重试续播：仅网页端在焦点事件缺失时兜底；原生端必须等 AudioManager 明确归还焦点
@@ -656,16 +675,21 @@ function resumeInterruptedAudio() {
     return
   }
   resumeAudio()
-  playAudio().then(status => {
-    if (status !== 'failed' || !resumeAfterInterruption) return
-    store.isPlaying = false
-    pushNativeState()
-    // 网页端用有界重试兜底；原生端失败后只等系统焦点回调，不主动抢焦点。
-    scheduleInterruptionResume()
-  })
+  if (store.isPlaying) {
+    playAudio().then(status => {
+      if (status !== 'failed' || !resumeAfterInterruption) return
+      store.isPlaying = false
+      pushNativeState()
+      // 网页端用有界重试兜底；原生端失败后只等系统焦点回调，不主动抢焦点。
+      scheduleInterruptionResume()
+    })
+  } else {
+    // 交给 isPlaying 监听统一发起播放，避免焦点回调与监听器重复调用 play。
+    store.isPlaying = true
+  }
 }
 
-// 电话/其他应用夺走焦点：先保存断点并标记续播，再暂停真实音频与 UI
+// 媒体真实暂停后保存断点并标记续播；不主动调用 pause，避免与系统焦点交接互相触发
 function markPlaybackInterrupted() {
   if (!audio || !store.currentSong || audio.ended || audio.error) return false
   // 用户主动暂停后即使收到焦点回调也不能被重新标记为“待续播”；加载中则允许保留续播意图。
@@ -688,12 +712,13 @@ function onNativeAudioFocusChange(change) {
   nativeFocusRequestSeq++
   const granted = typeof change === 'object' && change !== null ? !!change.granted : !!change
   const transient = typeof change === 'object' && change !== null ? change.transient !== false : true
+  // 焦点回调不等于媒体中断：Chromium 自己也会申请焦点，加载/起播阶段可能出现假丢失。
+  // 只有真实 pause 事件才能改变播放 UI；是否获焦仍以系统回调为准，后续播放会重新请求。
   nativeAudioFocusGranted = granted
+  nativeFocusTransient = transient
   if (!granted) {
-    const interrupted = markPlaybackInterrupted()
-    // 永久失去焦点（如视频应用接管）清掉续播意图；瞬时丢失才保留到 GAIN。
     if (!transient) clearInterruptionResume()
-    if (interrupted) pauseAudioInternally()
+    pushNativeState()
     return
   }
   if (document.hidden) return

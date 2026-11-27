@@ -689,12 +689,6 @@ public class MediaPlaybackService extends Service {
                 .build());
     }
 
-    // 音频焦点被其他应用夺走时，原生先独立刷新暂停态，避免后台 WebView 来不及响应导致状态栏仍显示播放。
-    public static void pushInterruptedState(Context ctx) {
-        pushState(ctx, sTitle, sArtist, sAlbum, sCover, false,
-                sPositionMs, sDurationMs, sSuperxEnabled, false);
-    }
-
     /**
      * JS → 原生：更新通知内容。
      * 先写静态字段，再通过 startForegroundService 触发 onStartCommand 统一刷新，

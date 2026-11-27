@@ -65,10 +65,8 @@ public class MusicControlPlugin extends Plugin {
                 audioFocusDelayed = false;
             }
         }
-        if (!granted) {
-            // 不等待可能被后台冻结的 WebView：原生先立刻把通知/媒体会话改成暂停态。
-            MediaPlaybackService.pushInterruptedState(getContext());
-        }
+        // 是否真正暂停由 WebView 的媒体 pause 事件判断；焦点回调本身只负责通知前端，
+        // 避免 Chromium 申请自己的焦点时把这次交接误判成外部中断并强制暂停。
         JSObject arg = new JSObject();
         arg.put("granted", granted);
         arg.put("transient", granted || transientLoss);
@@ -117,13 +115,8 @@ public class MusicControlPlugin extends Plugin {
                 call.resolve(result);
                 return;
             }
-            if (audioFocusDelayed) {
-                result.put("granted", false);
-                result.put("delayed", true);
-                call.resolve(result);
-                return;
-            }
-
+            // 上次延迟获焦可能只是 WebView 自身焦点交接留下的旧状态；用户再次播放时重新请求，
+            // 电话已结束就能立即获焦，真正仍在通话中时系统会继续返回 delayed。
             if (audioManager == null) {
                 audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
             }
