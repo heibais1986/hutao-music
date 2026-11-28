@@ -162,6 +162,30 @@ public class MusicControlPlugin extends Plugin {
         }
     }
 
+    /**
+     * 查询当前是否有其他应用正在占用媒体音频（本应用媒体处于暂停态时调用才有意义）。
+     * 用途：自动续播前的安全检查。后台冻结（vivo 等厂商会冻结后台进程）会导致
+     * 音频焦点回调丢失，前端的"已获焦"标志不可信；此时以系统真实播放状态为准：
+     * - 没有其他应用出声 → 焦点事实上已归还，可以安全续播；
+     * - 仍有应用在出声（通话/其他视频音乐）→ 不能抢回焦点，等对方结束后再续播。
+     * 检测项：isMusicActive()（STREAM_MUSIC 上有活跃播放）+ 通话模式（getMode() != NORMAL）。
+     */
+    @PluginMethod
+    public void isOtherAppPlaying(PluginCall call) {
+        try {
+            if (audioManager == null) {
+                audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+            }
+            boolean playing = audioManager.isMusicActive()
+                    || audioManager.getMode() != AudioManager.MODE_NORMAL;
+            JSObject result = new JSObject();
+            result.put("playing", playing);
+            call.resolve(result);
+        } catch (Exception e) {
+            call.reject("isOtherAppPlaying failed: " + e.getMessage());
+        }
+    }
+
     // 同步释放本插件持有的焦点；调用方必须已持有 this 锁，避免与焦点回调并发破坏状态。
     private void abandonAudioFocusLocked() {
         if (audioManager == null) return;

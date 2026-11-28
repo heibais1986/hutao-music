@@ -97,6 +97,13 @@ export function nativeSetPlaybackActive(active) {
   return p.setPlaybackActive({ active: !!active }).catch(() => ({ granted: false, delayed: false }))
 }
 
+// 查询是否有其他应用正在播放媒体音频（自动续播前的安全检查，见原生插件同名方法注释）
+export function nativeIsOtherAppPlaying() {
+  const p = plugin()
+  if (!p || typeof p.isOtherAppPlaying !== 'function') return Promise.resolve({ playing: false })
+  return p.isOtherAppPlaying().catch(() => ({ playing: false }))
+}
+
 /**
  * 注册原生 → 网页的命令入口（通知按钮 / 锁屏 / 线控 / 音频焦点变化）。
  * @param {(cmd: string, arg: number|object) => void} handler

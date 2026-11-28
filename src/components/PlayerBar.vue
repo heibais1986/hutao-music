@@ -200,7 +200,7 @@ import { getSongUrl, getLyrics } from '../services/api'
 import { toAbsolute } from '../services/api'
 import { downloadSongToLocal, resolveLocalPlayUrl } from '../utils/localMusic'
 import { initAudioGraph, enableSpectrumGraph, setGraphVolume, resumeAudio, setSpectrumActive, registerCanvas, isGraphActive } from '../utils/spectrum'
-import { nativeUpdateState, nativeSetPlaybackActive, registerNativeMediaCommands, unregisterNativeMediaCommands, isNativeApp } from '../utils/nativeMedia'
+import { nativeUpdateState, nativeSetPlaybackActive, nativeIsOtherAppPlaying, registerNativeMediaCommands, unregisterNativeMediaCommands, isNativeApp } from '../utils/nativeMedia'
 import Playlist from './Playlist.vue'
 import AudioVisualizer from './AudioVisualizer.vue'
 
@@ -419,6 +419,12 @@ let intentionalPausePending = false
 let resumeAfterInterruption = false
 let resumeRetryTimer = null
 let resumeStableTimer = null
+// 等待其他应用停止出声的轮询定时器：自动续播前的安全检查用（见 resumeInterruptedAudio）
+let resumePollTimer = null
+// 轮询已进行的秒数：超过上限自动停止（对方长时间播放时不再每秒打扰系统，
+// 用户回到前台/点播放仍可续播），避免无限轮询耗电
+let resumePollTicks = 0
+const RESUME_POLL_MAX_TICKS = 90
 let resumeRetryAttempt = 0
 // 原生音频焦点是否允许发声；网页端没有该桥接时恒为 true
 let nativeAudioFocusGranted = true
@@ -561,6 +567,16 @@ function clearInterruptionResume() {
     clearTimeout(resumeStableTimer)
     resumeStableTimer = null
   }
+  stopResumePolling()
+}
+
+// 停止"等其他应用出声结束"的轮询
+function stopResumePolling() {
+  if (resumePollTimer) {
+    clearInterval(resumePollTimer)
+    resumePollTimer = null
+  }
+  resumePollTicks = 0
 }
 
 // 程序主动暂停音频：pause 事件异步派发，用短时标记抵消；清空 src 时若事件未派发也会自动复位
@@ -633,21 +649,37 @@ function onAudioPause() {
   if (!markPlaybackInterrupted()) return
   // 焦点回调可能先于 pause 事件到达；永久丢失时这里不能再建立续播意图。
   if (isNativeApp() && !nativeFocusTransient) clearInterruptionResume()
-  else if (isNativeApp() && !nativeAudioFocusGranted) resyncNativeFocusAfterPause()
+  else if (isNativeApp()) resumeInterruptedAudio()
   else scheduleInterruptionResume()
 }
 
-// Chromium 可能已接管焦点，导致原生监听收不到后续 GAIN；真实暂停后补登一次焦点请求。
-// 只申请焦点不调用 play，系统仍在通话时返回 delayed，等明确的 GAIN 回调再续播。
-function resyncNativeFocusAfterPause() {
-  if (!resumeAfterInterruption || nativeAudioFocusGranted) return
-  const focusSeq = ++nativeFocusRequestSeq
-  nativeSetPlaybackActive(true).then(focus => {
-    if (focusSeq !== nativeFocusRequestSeq || !resumeAfterInterruption) return
-    nativeAudioFocusGranted = !!focus.granted
-    if (nativeAudioFocusGranted) resumeInterruptedAudio()
-    else if (!focus.delayed) clearInterruptionResume()
-  })
+// 等待其他应用停止出声的轮询：每秒查一次系统真实播放状态，对方结束即自动续播。
+// 为什么轮询而不是等焦点回调：vivo 等厂商会冻结后台进程，音频焦点的 GAIN 回调
+// 可能在冻结期间丢失；且本应用正常播放期间焦点条目会被 Chromium 接管（打断时被
+// 打断方顶掉），打断方释放焦点后系统不会再通知本应用，轮询是前台阶段唯一可靠的触发源。
+// App 切后台时轮询自动停止（冻结环境下定时器也不会执行），回前台由 onWindowFocus 再检查。
+function startResumePolling() {
+  if (resumePollTimer) return
+  resumePollTicks = 0
+  resumePollTimer = setInterval(() => {
+    if (!resumeAfterInterruption || document.hidden || !audio
+        || (!audio.paused && !audio.ended)) {
+      // 意图被清除/切后台/媒体已在播（Chromium 自动续播）：轮询完成使命
+      stopResumePolling()
+      return
+    }
+    // 达到上限：停止轮询，保留续播意图，交给用户手动播放或下次回前台检查
+    if (++resumePollTicks > RESUME_POLL_MAX_TICKS) {
+      stopResumePolling()
+      return
+    }
+    nativeIsOtherAppPlaying().then(other => {
+      if (!resumeAfterInterruption) return
+      if (other && other.playing) return
+      stopResumePolling()
+      resumeInterruptedAudio()
+    })
+  }, 1000)
 }
 
 // 按递增间隔重试续播：仅网页端在焦点事件缺失时兜底；原生端必须等 AudioManager 明确归还焦点
@@ -661,16 +693,30 @@ function scheduleInterruptionResume() {
   }, delay)
 }
 
-// 从保存的断点继续播放；原生焦点未归还时不调用 play，避免反复抢占其他应用的音频
-function resumeInterruptedAudio() {
+// 从保存的断点继续播放。恢复前先做安全检查：系统里是否还有其他应用在出声？
+// 原因：vivo 等厂商会冻结后台进程，音频焦点的 GAIN 回调可能丢失，"已获焦"标志过期不可信；
+// 若此时还有通话/视频在播就贸然申请焦点，会把对方打断。因此：
+// - 没有其他应用出声 → 焦点冲突事实上已消失，立即续播（同时纠正过期的 granted 标志）；
+// - 仍有应用在出声 → 保持暂停并每秒轮询，对方结束后自动续播。
+async function resumeInterruptedAudio() {
   if (!resumeAfterInterruption || !audio || !store.currentSong || document.hidden) return
-  if (isNativeApp() && !nativeAudioFocusGranted) return
   // 媒体已经在播就不必再恢复：可能是 Chromium 在焦点归还后自动续播，或上一轮恢复已成功。
   // 此时若再走 playAudio 重新申请原生焦点，会把 Chromium 刚拿到的焦点顶掉，
   // 系统随即把刚恢复的媒体元素又暂停，形成"恢复→马上暂停"的振荡。这里只纠正 UI 即可。
   if (audio.src && !audio.paused && !audio.ended && !audio.error) {
     if (!store.isPlaying) store.isPlaying = true
     return
+  }
+  if (isNativeApp()) {
+    const other = await nativeIsOtherAppPlaying()
+    // 等待期间续播意图可能已被清除（用户暂停/切歌/播完）
+    if (!resumeAfterInterruption) return
+    if (other && other.playing) {
+      nativeAudioFocusGranted = false
+      startResumePolling()
+      return
+    }
+    nativeAudioFocusGranted = true
   }
   resumeRetryAttempt++
   if (audio.error || !audio.src) {
