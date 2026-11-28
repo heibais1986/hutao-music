@@ -126,8 +126,8 @@ if (existsSync(downloadsDir)) {
         return res.redirect(302, `/downloads/${encodeURIComponent(data.apkFile)}`)
       }
     } catch {}
-    // fallback：直接尝试读取固定文件名
-    res.redirect(302, '/downloads/%E8%83%A1%E6%A1%83%E9%9F%B3%E6%82%A6-1.0.4.apk')
+    // fallback：version.json 不可读时退回最新已知的版本文件
+    res.redirect(302, '/downloads/%E8%83%A1%E6%A1%83%E9%9F%B3%E6%82%A6-1.2.5.apk')
   })
   app.use('/downloads', express.static(downloadsDir, {
     setHeaders: (res) => res.setHeader('Content-Disposition', 'attachment')

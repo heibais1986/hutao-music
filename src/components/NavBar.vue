@@ -102,7 +102,8 @@
           </div>
         </div>
 
-        <a v-if="!isApp" href="/downloads/胡桃音悦-1.0.4.apk" download class="download-card">
+        <!-- 固定链接：服务端按 version.json 自动重定向到最新版安装包，无需随发版改代码 -->
+        <a v-if="!isApp" href="/downloads/胡桃音悦.apk" download class="download-card">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
             <polyline points="7 10 12 15 17 10" />
