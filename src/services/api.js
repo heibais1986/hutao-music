@@ -3,6 +3,9 @@
 // - 打包成 APK 后 WebView 加载的是本地资源，/api 会指向手机本地，必须改用线上服务器地址
 // - 通过 VITE_API_BASE 构建时注入（打包 APK 时由构建命令指定，不写死在代码里）
 //   注意 VITE_API_BASE 应指向服务器根地址（不含 /api），下方统一拼接
+import { isNativeApp } from '../utils/nativeMedia'
+import { fetchChartsDirect } from './platformCharts'
+
 const API_ORIGIN = import.meta.env.VITE_API_BASE || ''
 const API_BASE = `${API_ORIGIN}/api`
 
@@ -38,7 +41,28 @@ async function apiFetch(url, options) {
   return fetch(url, { ...options, headers })
 }
 
+// 榜单封面统一转绝对地址：服务端和直连层都可能返回代理相对路径
+function normalizeChartCovers(data) {
+  if (Array.isArray(data)) {
+    data.forEach(list => {
+      if (Array.isArray(list?.songs)) list.songs.forEach(s => { if (s) s.cover = toAbsolute(s.cover) })
+    })
+  }
+  return data
+}
+
 export async function fetchCharts(platform, page) {
+  // App 内优先直连平台官方 API（绕过 Cloudflare Worker，见 platformCharts.js）：
+  // Worker 域名偶发慢/不可达时排行榜不再失效，直连国内平台接口本身也更快。
+  // 直连失败或无数据时回退自建服务端；网页版受 CORS 限制只能走服务端。
+  if (isNativeApp()) {
+    try {
+      const direct = await fetchChartsDirect(platform, page)
+      if (direct) return normalizeChartCovers(direct)
+    } catch (e) {
+      console.warn(`Direct ${platform} charts failed:`, e.message)
+    }
+  }
   try {
     let url = `${API_BASE}/charts?platform=${encodeURIComponent(platform)}`
     if (page && page > 1) url += `&page=${page}`
@@ -46,13 +70,7 @@ export async function fetchCharts(platform, page) {
     const json = await res.json()
     if (json.code === 200) {
       // 榜单歌曲封面可能是代理相对路径，APK 里统一转绝对地址
-      const data = json.data
-      if (Array.isArray(data)) {
-        data.forEach(list => {
-          if (Array.isArray(list?.songs)) list.songs.forEach(s => { if (s) s.cover = toAbsolute(s.cover) })
-        })
-      }
-      return data
+      return normalizeChartCovers(json.data)
     }
     return null
   } catch (e) {
