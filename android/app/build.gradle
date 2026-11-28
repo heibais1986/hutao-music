@@ -7,9 +7,9 @@ android {
         applicationId "com.hutao.music"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        // 1.2.7：榜单直连平台官方 API，Cloudflare 不可达时排行榜/首页不再失效
-        versionCode 21
-        versionName "1.2.7"
+        // 1.2.8：播放地址解析 App 内直连（第三方 302 捕获走原生 disableRedirects）
+        versionCode 22
+        versionName "1.2.8"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

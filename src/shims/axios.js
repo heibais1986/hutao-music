@@ -14,8 +14,8 @@
 // 与 worker 版的差异：
 // - 不依赖 AbortSignal.timeout：原生 CapacitorHttp 对 signal 的支持不确定，
 //   改用 Promise.race 实现超时，行为等价且跨端一致
-// - 不支持 maxRedirects:0（手动重定向）：CapacitorHttp 原生层总是跟随重定向；
-//   该用法只存在于第三方播放地址解析（App 内不调用），命中时退回 fetch 路径
+// - maxRedirects:0 映射为原生 disableRedirects（302 后从 Location 头拿
+//   真实音频直链，不下载音频本体），网页版 fetch 路径保留 manual 语义
 
 // 把 config.params 拼接到 URL 上，返回完整请求地址
 function buildUrl(url, params) {
@@ -54,10 +54,12 @@ function getCapacitorHttp() {
 async function request(method, url, config = {}) {
   const capHttp = getCapacitorHttp()
   const isAbsolute = /^https?:\/\//i.test(url)
-  const manualRedirect = config.maxRedirects === 0
 
-  // 原生环境直连分支：绝对地址 + 非手动重定向，全部走 CapacitorHttp
-  if (capHttp && isAbsolute && !manualRedirect) {
+  // 原生环境直连分支：绝对地址全部走 CapacitorHttp。
+  // maxRedirects:0 映射为原生 disableRedirects：第三方播放地址解析依赖
+  // "请求 302 后从 Location 头拿真实音频直链"，原生 HttpURLConnection
+  // 关闭自动跟随即可拿到 302 响应本身（body 为空，不会下载音频本体）。
+  if (capHttp && isAbsolute) {
     const headers = { ...(config.headers || {}) }
     let bodyData
     if (config.data !== undefined && method !== 'GET') {
@@ -69,13 +71,14 @@ async function request(method, url, config = {}) {
         headers['Content-Type'] = headers['Content-Type'] || 'application/json'
       }
     }
-    const req = capHttp.request({
+    const reqOptions = {
       url: buildUrl(url, config.params),
       method,
       headers,
       data: method === 'GET' ? undefined : bodyData
-    })
-    const nativeRes = await withTimeout(req, config.timeout)
+    }
+    if (config.maxRedirects === 0) reqOptions.disableRedirects = true
+    const nativeRes = await withTimeout(capHttp.request(reqOptions), config.timeout)
     // CapacitorHttp 返回 { data, status, headers }：JSON 响应已按 content-type 自动解析
     const headerObj = {}
     for (const [k, v] of Object.entries(nativeRes.headers || {})) headerObj[String(k).toLowerCase()] = v

@@ -5,6 +5,7 @@
 //   注意 VITE_API_BASE 应指向服务器根地址（不含 /api），下方统一拼接
 import { isNativeApp } from '../utils/nativeMedia'
 import { fetchChartsDirect } from './platformCharts'
+import { fetchSongUrlDirect } from './platformSongUrl'
 
 const API_ORIGIN = import.meta.env.VITE_API_BASE || ''
 const API_BASE = `${API_ORIGIN}/api`
@@ -139,6 +140,38 @@ export async function getSongUrl(song, quality = 'standard', detect = false) {
   const songId = isThirdParty ? (song.platformId || song.id) : (song.platformId || song.id)
   // 胡桃搜歌曲的 platform 是目标平台标签，真实资源来源记录在 realPlatform（如网易云ID），请求播放地址需用它
   const reqPlatform = isThirdParty && song.realPlatform ? song.realPlatform : song.platform
+  // 与服务端 /api/song/url 的 query 参数一一对应（直连与服务端两条路共用）
+  const songParams = {
+    platform: reqPlatform,
+    id: songId,
+    quality,
+    detect: detect ? '1' : '',
+    source: isThirdParty ? 'thirdparty' : '',
+    bvid: song.bvid,
+    cid: song.cid,
+    auid: song.auid,
+    mid: song.platformSongMid,
+    mediaMid: song.platformMediaMid,
+    sourceUrl: song.sourceUrl,
+    musicId: song.musicId
+  }
+
+  // App 内优先直连解析（绕过 Cloudflare Worker，见 platformSongUrl.js），
+  // 失败时回退服务端接口；返回结构两条路完全一致。
+  if (isNativeApp()) {
+    try {
+      const direct = await fetchSongUrlDirect(songParams)
+      if (direct && direct.url) {
+        // 直连层返回的代理回退地址已带服务端域名（绝对地址），
+        // directUrl 是 https CDN 直链，播放器优先直连、失败回退代理
+        if (detect) return { url: direct.url, directUrl: direct.directUrl || '', availableQualities: direct.availableQualities || ['standard'] }
+        return { url: direct.url, directUrl: direct.directUrl || '' }
+      }
+    } catch (e) {
+      console.warn('Direct song url failed:', e.message)
+    }
+  }
+
   const params = new URLSearchParams({
     platform: reqPlatform,
     id: songId
