@@ -104,6 +104,22 @@ export function nativeIsOtherAppPlaying() {
   return p.isOtherAppPlaying().catch(() => ({ playing: false }))
 }
 
+// 启动原生"等待打断方结束"看门狗：切后台后 JS 定时器被 Chromium 强力节流，
+// 由原生 Handler 每秒查询系统播放状态，对方结束并静默 5 秒后派发恢复回调。
+// 前端 JS 轮询只在可见时工作，两者互补（见原生插件方法注释）。
+export function nativeStartResumeWatch() {
+  const p = plugin()
+  if (!p || typeof p.startResumeWatch !== 'function') return
+  p.startResumeWatch().catch(() => {})
+}
+
+// 停止原生看门狗：用户暂停/切歌/恢复成功等清除续播意图的场景调用
+export function nativeStopResumeWatch() {
+  const p = plugin()
+  if (!p || typeof p.stopResumeWatch !== 'function') return
+  p.stopResumeWatch().catch(() => {})
+}
+
 /**
  * 注册原生 → 网页的命令入口（通知按钮 / 锁屏 / 线控 / 音频焦点变化）。
  * @param {(cmd: string, arg: number|object) => void} handler

@@ -7,9 +7,9 @@ android {
         applicationId "com.hutao.music"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        // 1.2.5：真机排查修复后台冻结丢焦点回调导致无法恢复播放；固定 debug 签名入库
-        versionCode 19
-        versionName "1.2.5"
+        // 1.2.6：原生看门狗后台等待打断方结束，自动续播无需切回应用
+        versionCode 20
+        versionName "1.2.6"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

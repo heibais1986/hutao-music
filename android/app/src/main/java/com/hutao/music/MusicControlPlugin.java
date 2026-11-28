@@ -15,6 +15,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 /**
  * 播放控制桥接插件：网页 <-> Android 系统播控（通知栏/锁屏）的唯一通道。
@@ -44,6 +45,21 @@ public class MusicControlPlugin extends Plugin {
     private boolean playbackActive = false;
     private boolean audioFocusGranted = false;
     private boolean audioFocusDelayed = false;
+
+    // ===== 等待打断方结束的原生看门狗 =====
+    // 为什么放原生：切到别的应用后 WebView 的 JS 定时器会被 Chromium 强力节流，
+    // 厂商还可能冻结渲染进程，前端 1 秒轮询在后台根本不跑，导致"对方结束后不会
+    // 自动续播、要切回来才行"。原生 Handler 只依赖进程存活；本应用播放期间持有
+    // 前台服务（通知栏），进程不会被回收，轮询在后台照常工作。
+    // 为什么轮询而不是等焦点回调：本应用正常播放期间焦点条目由 Chromium 持有，
+    // 被打断时条目被系统移除，打断方释放焦点后系统不会再通知本应用。
+    // 为什么静默确认 5 秒：信息流应用两条视频之间会短暂停播（1~3 秒），
+    // 立即续播会在用户刷视频的间隙反复抢播；持续静默满 5 秒才认定"对方真的结束了"。
+    private static final long RESUME_WATCH_INTERVAL_MS = 1000;
+    private static final long RESUME_WATCH_SILENCE_MS = 5000;
+    private boolean resumeWatchRunning = false;
+    private long resumeWatchSilenceStart = 0;
+    private final Runnable resumeWatchRunnable = this::resumeWatchTick;
     private final AudioManager.OnAudioFocusChangeListener audioFocusListener = focusChange -> {
         boolean granted = focusChange == AudioManager.AUDIOFOCUS_GAIN;
         boolean transientLoss = focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
@@ -101,6 +117,8 @@ public class MusicControlPlugin extends Plugin {
                 playbackActive = false;
                 audioFocusGranted = false;
                 audioFocusDelayed = false;
+                // 用户主动暂停：续播意图随前端 clearInterruptionResume 一并取消，看门狗同步停止
+                stopResumeWatchLocked();
                 abandonAudioFocusLocked();
                 result.put("granted", false);
                 result.put("delayed", false);
@@ -184,6 +202,81 @@ public class MusicControlPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("isOtherAppPlaying failed: " + e.getMessage());
         }
+    }
+
+    /**
+     * 启动"等待打断方结束"的原生看门狗：每秒查询系统真实播放状态，
+     * 打断方停止出声且持续静默满 5 秒后，向网页派发 granted=true 的焦点回调，
+     * 由前端既有的门控恢复流程自动续播——全程无需用户切回应用。
+     * 查询失败时保守当作"仍有人播放"，下一轮再试。
+     * 停止时机：前端清除续播意图（用户暂停/切歌/播完/恢复成功）时调用 stopResumeWatch，
+     * 或本方法派发恢复回调后自行停止。
+     */
+    @PluginMethod
+    public void startResumeWatch(PluginCall call) {
+        synchronized (this) {
+            if (audioManager == null) {
+                audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+            }
+            resumeWatchRunning = true;
+            resumeWatchSilenceStart = 0;
+            mainHandler.removeCallbacks(resumeWatchRunnable);
+            mainHandler.postDelayed(resumeWatchRunnable, RESUME_WATCH_INTERVAL_MS);
+        }
+        call.resolve();
+    }
+
+    /** 停止看门狗：用户主动暂停、切歌、恢复成功等场景由前端调用 */
+    @PluginMethod
+    public void stopResumeWatch(PluginCall call) {
+        stopResumeWatchLocked();
+        call.resolve();
+    }
+
+    // 停止看门狗并清掉静默计时；调用方若已持有 this 锁则直接复用
+    private void stopResumeWatchLocked() {
+        resumeWatchRunning = false;
+        resumeWatchSilenceStart = 0;
+        mainHandler.removeCallbacks(resumeWatchRunnable);
+    }
+
+    // 看门狗每秒执行一次：有人在播则重新计时静默，静默满 5 秒即派发恢复
+    private void resumeWatchTick() {
+        synchronized (this) {
+            if (!resumeWatchRunning) return;
+        }
+        boolean otherPlaying;
+        try {
+            otherPlaying = audioManager.isMusicActive()
+                    || audioManager.getMode() != AudioManager.MODE_NORMAL;
+        } catch (Exception e) {
+            otherPlaying = true; // 查询失败保守等待，下一轮再试
+        }
+        if (otherPlaying) {
+            synchronized (this) {
+                resumeWatchSilenceStart = 0;
+            }
+            mainHandler.postDelayed(resumeWatchRunnable, RESUME_WATCH_INTERVAL_MS);
+            return;
+        }
+        long silenceStart;
+        synchronized (this) {
+            if (resumeWatchSilenceStart == 0) resumeWatchSilenceStart = SystemClock.elapsedRealtime();
+            silenceStart = resumeWatchSilenceStart;
+        }
+        if (SystemClock.elapsedRealtime() - silenceStart < RESUME_WATCH_SILENCE_MS) {
+            mainHandler.postDelayed(resumeWatchRunnable, RESUME_WATCH_INTERVAL_MS);
+            return;
+        }
+        // 持续静默满 5 秒：打断方确认结束。派发 granted=true 让前端走门控恢复，
+        // 门控里的 isOtherAppPlaying 会再做一次最终确认，避免派发与恢复之间的竞态。
+        synchronized (this) {
+            stopResumeWatchLocked();
+        }
+        JSObject arg = new JSObject();
+        arg.put("granted", true);
+        arg.put("transient", true);
+        dispatchToWeb("audioFocusChange", arg);
     }
 
     // 同步释放本插件持有的焦点；调用方必须已持有 this 锁，避免与焦点回调并发破坏状态。

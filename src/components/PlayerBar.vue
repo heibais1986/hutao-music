@@ -200,7 +200,7 @@ import { getSongUrl, getLyrics } from '../services/api'
 import { toAbsolute } from '../services/api'
 import { downloadSongToLocal, resolveLocalPlayUrl } from '../utils/localMusic'
 import { initAudioGraph, enableSpectrumGraph, setGraphVolume, resumeAudio, setSpectrumActive, registerCanvas, isGraphActive } from '../utils/spectrum'
-import { nativeUpdateState, nativeSetPlaybackActive, nativeIsOtherAppPlaying, registerNativeMediaCommands, unregisterNativeMediaCommands, isNativeApp } from '../utils/nativeMedia'
+import { nativeUpdateState, nativeSetPlaybackActive, nativeIsOtherAppPlaying, nativeStartResumeWatch, nativeStopResumeWatch, registerNativeMediaCommands, unregisterNativeMediaCommands, isNativeApp } from '../utils/nativeMedia'
 import Playlist from './Playlist.vue'
 import AudioVisualizer from './AudioVisualizer.vue'
 
@@ -568,6 +568,8 @@ function clearInterruptionResume() {
     resumeStableTimer = null
   }
   stopResumePolling()
+  // 原生看门狗同步停止：续播意图已不存在，后台不再需要等待打断方结束
+  if (isNativeApp()) nativeStopResumeWatch()
 }
 
 // 停止"等其他应用出声结束"的轮询
@@ -697,9 +699,12 @@ function scheduleInterruptionResume() {
 // 原因：vivo 等厂商会冻结后台进程，音频焦点的 GAIN 回调可能丢失，"已获焦"标志过期不可信；
 // 若此时还有通话/视频在播就贸然申请焦点，会把对方打断。因此：
 // - 没有其他应用出声 → 焦点冲突事实上已消失，立即续播（同时纠正过期的 granted 标志）；
-// - 仍有应用在出声 → 保持暂停并每秒轮询，对方结束后自动续播。
+// - 仍有应用在出声 → 保持暂停，由原生看门狗每秒查询，对方结束并静默 5 秒后自动续播
+//   （前台可见时 JS 轮询并行工作，响应更快；切后台后只有原生看门狗能继续运行）。
+// 注意：这里不再拦截 document.hidden——切后台后自动续播正是需求本身，
+// 播放安全性由门控检查（isOtherAppPlaying）保证，与页面可见性无关。
 async function resumeInterruptedAudio() {
-  if (!resumeAfterInterruption || !audio || !store.currentSong || document.hidden) return
+  if (!resumeAfterInterruption || !audio || !store.currentSong) return
   // 媒体已经在播就不必再恢复：可能是 Chromium 在焦点归还后自动续播，或上一轮恢复已成功。
   // 此时若再走 playAudio 重新申请原生焦点，会把 Chromium 刚拿到的焦点顶掉，
   // 系统随即把刚恢复的媒体元素又暂停，形成"恢复→马上暂停"的振荡。这里只纠正 UI 即可。
@@ -714,6 +719,8 @@ async function resumeInterruptedAudio() {
     if (other && other.playing) {
       nativeAudioFocusGranted = false
       startResumePolling()
+      // 原生看门狗：切后台后 JS 轮询会被节流停摆，由原生 Handler 接管等待
+      nativeStartResumeWatch()
       return
     }
     nativeAudioFocusGranted = true
@@ -733,7 +740,9 @@ async function resumeInterruptedAudio() {
       if (status !== 'failed' || !resumeAfterInterruption) return
       store.isPlaying = false
       pushNativeState()
-      // 网页端用有界重试兜底；原生端失败后只等系统焦点回调，不主动抢焦点。
+      // 恢复失败（如网络抖动）：重新拉起原生看门狗，等条件满足后再试；
+      // 网页端用有界重试兜底。
+      nativeStartResumeWatch()
       scheduleInterruptionResume()
     })
   } else {
@@ -782,7 +791,8 @@ function onNativeAudioFocusChange(change) {
     return
   }
   nativeFocusTransient = transient
-  if (document.hidden) return
+  // 不再因页面在后台而拦截：切后台后"对方结束即自动续播"正是需求本身，
+  // 播放安全性由 resumeInterruptedAudio 里的门控检查（isOtherAppPlaying）保证。
   // 延迟获焦可能发生在首次播放阶段，此时没有 pause 事件，但 store 仍希望播放。
   if (!resumeAfterInterruption && store.isPlaying && audio && audio.paused
       && !audio.ended && !audio.error && audio.src) {
