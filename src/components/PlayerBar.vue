@@ -490,10 +490,13 @@ function onAudioError() {
 
 function initAudio() {
   audio = new Audio()
-  // 1.0.8：直链是跨域资源，频谱经 AudioContext 分析时浏览器对无 CORS 头的跨域媒体会静音；
+  // 1.0.8：网页版浏览器里频谱经 AudioContext 分析，跨域媒体不带 CORS 头会静音，
   // 声明匿名 CORS 让网易/QQ 等带 ACAO:* 的 CDN 直连也有频谱数据。
-  // 无 CORS 的直连会加载失败，由 error 回退到同源代理（同源不受该属性影响），不会哑播
-  audio.crossOrigin = 'anonymous'
+  // App 内不设置：spectrum.js 的 IS_WEBVIEW 逻辑在 App 中恒不接管 WebAudio（频谱走
+  // 模拟数据），crossOrigin 没有任何收益；反而会拦掉不带跨域响应头的 CDN——
+  // 实测咪咕 freetyst CDN 因此整源无法播放（媒体加载被浏览器 CORS 策略拦截）。
+  // App 内各平台 CDN 直连一律放行，保证一定有声音。
+  if (!isNativeApp()) audio.crossOrigin = 'anonymous'
   // 默认不接管 Web Audio：先按原生 audio 直出（audio.volume 控音量），保证一定有声音。
   // 仅当用户开启频谱且首次手势成功激活图时才切换为 GainNode 控音（见 onFirstGesture / enableSpectrumGraph）
   initAudioGraph(audio)
