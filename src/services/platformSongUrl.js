@@ -18,6 +18,7 @@ import { qqThirdPartyApis } from '../../server/services/hutao-qq.js'
 import { kuwoThirdPartyApis } from '../../server/services/hutao-kuwo.js'
 import { kugouThirdPartyApis } from '../../server/services/hutao-kugou.js'
 import { fetchWithFallback } from '../../server/services/thirdPartyApis.js'
+import { resolveViaLxSource } from './lxMusicSource'
 
 // 与 api.js 相同的服务端基地址：https 直链的代理回退地址指向它
 const API_ORIGIN = import.meta.env.VITE_API_BASE || ''
@@ -136,6 +137,24 @@ export async function fetchSongUrlDirect(p) {
       default:
         url = null
     }
+  }
+
+  // 官方与第三方解析都失败时，回退 lx 音源（qingliang 多线路并发取链，
+  // App 内直连执行，脚本由 Worker 镜像每日更新；覆盖 QQ/网易/酷狗/酷我）
+  if (!url && ['QQ音乐', '网易云音乐', '酷狗音乐', '酷我音乐'].includes(p.platform)) {
+    try {
+      const lxUrl = await resolveViaLxSource({
+        platform: p.platform,
+        platformId: p.id,
+        copyrightId: p.copyrightId,
+        title: p.title,
+        artist: p.artist,
+        album: p.album,
+        durationMs: p.durationMs,
+        quality: q
+      })
+      if (lxUrl) url = lxUrl
+    } catch { /* lx 解析失败继续走后续兜底 */ }
   }
 
   if (!url) return { url: null, directUrl: '', availableQualities }

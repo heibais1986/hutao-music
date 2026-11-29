@@ -26,7 +26,7 @@ import { fetchWithFallback } from '../../server/services/thirdPartyApis.js'
 import { searchWithThirdParty } from '../../server/services/hutao-search.js'
 // lx 动态音源：每日定时（北京时间 0 点，cron 0 16 * * *）从 pdone/lx-music-source
 // 拉取社区维护的轻量音源脚本存入 D1，播放地址解析时在 Worker 内执行获取直链
-import { resolveViaLxSource, getLxSourceStatus, updateLxSource } from './lxSource.js'
+import { resolveViaLxSource, getLxSourceStatus, getLxSourceScript, updateLxSource } from './lxSource.js'
 
 const app = new Hono()
 
@@ -345,6 +345,20 @@ app.get('/api/lx-source', async (c) => {
   if (!c.env.DB) return c.json({ code: 500, message: 'DB not configured' })
   const status = await getLxSourceStatus(c.env.DB).catch(e => ({ configured: false, error: e.message }))
   return c.json({ code: 200, data: status })
+})
+
+// 音源脚本镜像：App 内直连版从这里取最新脚本（每日 0 点定时更新，比 GitHub raw 稳定）。
+// 尚未入库（定时任务未跑过）时回源 GitHub 原始地址透传，App 端再按 gh-proxy 镜像兜底
+app.get('/api/lx-source/script', async (c) => {
+  if (!c.env.DB) return c.json({ code: 500, message: 'DB not configured' })
+  const script = await getLxSourceScript(c.env.DB).catch(() => null)
+  if (script?.script) {
+    return c.json({
+      code: 200,
+      data: { name: script.name, version: script.version, script: script.script, fetchedAt: script.fetchedAt }
+    })
+  }
+  return c.redirect('https://raw.githubusercontent.com/pdone/lx-music-source/main/qingliang/latest.js', 302)
 })
 
 // 手动触发音源脚本更新：与每日 0 点定时任务同一逻辑（部署后验证 / 应急刷新用）

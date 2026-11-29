@@ -97,6 +97,7 @@ import MobileTabBar from './components/MobileTabBar.vue'
 import DesktopLyrics from './components/DesktopLyrics.vue'
 import { APP_VERSION } from './version'
 import { fetchLatestVersion } from './services/api'
+import { refreshLxSourceInBackground } from './services/lxMusicSource'
 
 const showDisclaimer = ref(false)
 

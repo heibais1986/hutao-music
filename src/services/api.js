@@ -140,7 +140,8 @@ export async function getSongUrl(song, quality = 'standard', detect = false) {
   const songId = isThirdParty ? (song.platformId || song.id) : (song.platformId || song.id)
   // 胡桃搜歌曲的 platform 是目标平台标签，真实资源来源记录在 realPlatform（如网易云ID），请求播放地址需用它
   const reqPlatform = isThirdParty && song.realPlatform ? song.realPlatform : song.platform
-  // 与服务端 /api/song/url 的 query 参数一一对应（直连与服务端两条路共用）
+  // 与服务端 /api/song/url 的 query 参数一一对应（直连与服务端两条路共用）；
+  // title/artist/album/durationMs 供 lx 音源的同曲换源匹配使用
   const songParams = {
     platform: reqPlatform,
     id: songId,
@@ -153,7 +154,11 @@ export async function getSongUrl(song, quality = 'standard', detect = false) {
     mid: song.platformSongMid,
     mediaMid: song.platformMediaMid,
     sourceUrl: song.sourceUrl,
-    musicId: song.musicId
+    musicId: song.musicId,
+    title: song.title,
+    artist: song.artist,
+    album: song.album,
+    durationMs: song.durationMs
   }
 
   // App 内优先直连解析（绕过 Cloudflare Worker，见 platformSongUrl.js），

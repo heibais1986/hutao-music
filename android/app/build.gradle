@@ -7,9 +7,9 @@ android {
         applicationId "com.hutao.music"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        // 1.3.1：App 内不再设置 audio.crossOrigin，修复咪咕等 CDN 被跨域策略拦截
-        versionCode 25
-        versionName "1.3.1"
+        // 1.4.0：播放地址解析接入 lx 社区音源（qingliang 多线路，App 内执行）
+        versionCode 26
+        versionName "1.4.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
