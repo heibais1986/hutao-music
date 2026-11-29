@@ -11,6 +11,8 @@
         <span class="platform-tag" :style="{ background: platformColor + '20', color: platformColor }">{{ song.platform }}</span>
       </div>
       <div class="artist">{{ song.artist }}</div>
+      <!-- 可选附加说明行：猜你想听的推荐理由（"因为你听过《xxx》"）等场景使用 -->
+      <div v-if="note" class="card-note">{{ note }}</div>
     </div>
     <span class="duration">{{ song.duration }}</span>
     <!-- 仅显示播放按钮（我的喜欢/历史播放列表），与整卡播放互不冲突 -->
@@ -56,7 +58,9 @@ const props = defineProps({
   // 是否显示播放/添加到播放列表按钮，默认隐藏（保留原有整卡点击播放）
   showActions: { type: Boolean, default: false },
   // 是否只显示播放按钮（我的喜欢/历史播放等处显式提供播放入口）
-  showPlay: { type: Boolean, default: false }
+  showPlay: { type: Boolean, default: false },
+  // 歌名/歌手下方的附加说明（猜你想听的推荐理由等）
+  note: { type: String, default: '' }
 })
 
 const emit = defineEmits(['play', 'add', 'fav-changed'])
@@ -218,6 +222,17 @@ async function onDownload() {
   font-size: 11.5px;
   color: var(--text-muted);
   margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 推荐理由等附加说明行：比歌手行更小更淡，单行截断 */
+.card-note {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  opacity: 0.85;
+  margin-top: 2px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

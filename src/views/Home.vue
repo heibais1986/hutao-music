@@ -88,6 +88,45 @@
       </div>
     </section>
 
+    <!-- 猜你想听：基于本地听歌历史的相似歌曲推荐（仅 App 内提供，网页版受 CORS 限制直连不了平台接口） -->
+    <section v-if="showGuess" class="section">
+      <div class="section-head">
+        <div>
+          <span class="eyebrow">FOR YOU</span>
+          <h2 class="section-title">猜你想听</h2>
+        </div>
+        <button class="section-link guess-refresh" :disabled="guessLoading" @click="refreshGuess">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10" />
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+          </svg>
+          换一批
+        </button>
+      </div>
+
+      <div v-if="guessLoading && !guessSongs.length" class="recent-list">
+        <div v-for="n in 4" :key="n" class="sk-row">
+          <span class="skeleton sk-cover"></span>
+          <span class="skeleton sk-copy"></span>
+        </div>
+      </div>
+      <div v-else-if="guessSongs.length" class="recent-list">
+        <SongCard
+          v-for="song in guessSongs"
+          :key="song.id"
+          :song="song"
+          show-play
+          :note="song.reason"
+          @play="store.playSong"
+          @fav-changed="refreshFavorites"
+        />
+      </div>
+      <div v-else class="empty-state">
+        <div class="empty-title">暂无推荐</div>
+        <div class="empty-desc">网络不稳定或还没听够歌，点「换一批」或稍后再来看看</div>
+      </div>
+    </section>
+
     <!-- 我的喜欢 / 历史播放 -->
     <section class="library-section" ref="libraryRef">
       <div class="section-head">
@@ -170,7 +209,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { usePlayerStore } from '../stores/player'
 import { platforms, platformColors } from '../data/platforms'
 import { fetchCharts } from '../services/api'
+import { fetchGuessYouLike } from '../services/platformRecommend'
 import { getRecentPlays, getFavorites } from '../utils/storage'
+import { isNativeApp } from '../utils/nativeMedia'
 import SongCard from '../components/SongCard.vue'
 
 const route = useRoute()
@@ -184,6 +225,24 @@ const favoriteSongs = ref([])
 const liveCharts = ref({})
 // 播放全部按钮的弹跳动画状态，触发后短暂点亮再复位
 const playingAll = ref(false)
+
+// 猜你想听：仅 App 内提供（网页版受 CORS 限制直连不了平台接口）
+const showGuess = isNativeApp()
+const guessSongs = ref([])
+const guessLoading = ref(false)
+
+// 拉取/刷新一批推荐：种子取自本地最近播放+收藏，服务端无需参与
+async function refreshGuess() {
+  if (guessLoading.value) return
+  guessLoading.value = true
+  try {
+    guessSongs.value = await fetchGuessYouLike()
+  } catch (e) {
+    console.warn('猜你想听获取失败:', e.message)
+  } finally {
+    guessLoading.value = false
+  }
+}
 
 // 切换「我的喜欢 / 历史播放」并同步到地址栏，刷新后仍停留在当前分区
 function switchSection(section) {
@@ -272,6 +331,8 @@ onMounted(async () => {
   // 最近播放/我的喜欢不限制数量，显示全部
   recentPlays.value = await getRecentPlays()
   favoriteSongs.value = await getFavorites()
+  // 猜你想听的种子依赖本地听歌记录，先读记录再拉推荐；不阻塞榜单加载
+  if (showGuess) refreshGuess()
   // 等所有榜单请求结束后再判断是否滚动，否则骨架屏高度与真实卡片不同会定位偏移
   await Promise.all(platforms.map(platform =>
     fetchCharts(platform).then(data => {
@@ -761,6 +822,21 @@ watch(() => store.favVersion, async () => {
 .sk-rank { width: 16px; height: 12px; }
 .sk-cover { width: 34px; height: 34px; border-radius: 8px; }
 .sk-copy { flex: 1; height: 12px; }
+
+/* 猜你想听：换一批按钮沿用全局 section-link 观感，补按钮样式重置 */
+.guess-refresh {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.guess-refresh:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.guess-refresh svg {
+  width: 13px;
+  height: 13px;
+}
 
 /* ===== 我的音乐 ===== */
 .library-section {

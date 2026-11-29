@@ -7,9 +7,9 @@ android {
         applicationId "com.hutao.music"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        // 1.2.8：播放地址解析 App 内直连（第三方 302 捕获走原生 disableRedirects）
-        versionCode 22
-        versionName "1.2.8"
+        // 1.2.9：新增猜你想听推荐（网易云相似歌曲免登录接口，App 内直连）
+        versionCode 23
+        versionName "1.2.9"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
