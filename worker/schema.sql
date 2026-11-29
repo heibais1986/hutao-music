@@ -28,3 +28,14 @@ CREATE TABLE IF NOT EXISTS access_paths (
 );
 
 CREATE INDEX IF NOT EXISTS idx_access_stats_last_seen ON access_stats (last_seen DESC);
+
+-- lx 动态音源脚本表：每日定时从 pdone/lx-music-source 拉取的社区音源脚本
+-- 单行表（id 恒为 1），更新失败时保留当前可用版本，不做破坏性覆盖
+CREATE TABLE IF NOT EXISTS lx_source (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  name       TEXT NOT NULL,
+  version    TEXT NOT NULL,
+  script     TEXT NOT NULL,
+  fetched_at INTEGER NOT NULL,
+  status     TEXT NOT NULL
+);

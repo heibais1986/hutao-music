@@ -24,6 +24,9 @@ import { kuwoThirdPartyApis } from '../../server/services/hutao-kuwo.js'
 import { kugouThirdPartyApis } from '../../server/services/hutao-kugou.js'
 import { fetchWithFallback } from '../../server/services/thirdPartyApis.js'
 import { searchWithThirdParty } from '../../server/services/hutao-search.js'
+// lx 动态音源：每日定时（北京时间 0 点，cron 0 16 * * *）从 pdone/lx-music-source
+// 拉取社区维护的轻量音源脚本存入 D1，播放地址解析时在 Worker 内执行获取直链
+import { resolveViaLxSource, getLxSourceStatus, updateLxSource } from './lxSource.js'
 
 const app = new Hono()
 
@@ -303,6 +306,24 @@ app.get('/api/song/url', async (c) => {
         }
       }
     }
+    // 官方与第三方解析都拿不到直链时，回退 lx 动态音源（每日 0 点从
+    // pdone/lx-music-source 更新的社区维护脚本，Worker 内执行；覆盖
+    // QQ/网易/酷狗/酷我四平台，含多线路并发与音频头校验）。
+    // 咪咕/B站/抖音不在 lx 音源覆盖范围内，维持原有解析路径。
+    if (!url && ['QQ音乐', '网易云音乐', '酷狗音乐', '酷我音乐'].includes(platform)) {
+      try {
+        const lxUrl = await resolveViaLxSource(c.env, {
+          platform,
+          id,
+          mid: mid || id,
+          mediaMid,
+          copyrightId,
+          contentId,
+          quality: q
+        })
+        if (lxUrl) url = lxUrl
+      } catch { /* lx 音源解析失败继续走后续兜底 */ }
+    }
     // url 始终返回 /api/proxy/audio 同源代理地址：旧版 App 与无 CORS 的域名继续走它，行为不变。
     // 1.0.8 新增 directUrl：https 的 CDN 直链单独返回，新版前端优先直连——
     // 音频字节不再穿透 Cloudflare（实测代理 ~17KB/s vs 直连 ~6MB/s），直连失败时前端自动回退代理。
@@ -317,6 +338,20 @@ app.get('/api/song/url', async (c) => {
   } catch {
     return c.json({ code: 200, data: { url: null, availableQualities: null } })
   }
+})
+
+// lx 动态音源状态：当前脚本的名称/版本/更新时间（观测定时任务是否正常跟进上游）
+app.get('/api/lx-source', async (c) => {
+  if (!c.env.DB) return c.json({ code: 500, message: 'DB not configured' })
+  const status = await getLxSourceStatus(c.env.DB).catch(e => ({ configured: false, error: e.message }))
+  return c.json({ code: 200, data: status })
+})
+
+// 手动触发音源脚本更新：与每日 0 点定时任务同一逻辑（部署后验证 / 应急刷新用）
+app.get('/api/lx-source/update', async (c) => {
+  if (!c.env.DB) return c.json({ code: 500, message: 'DB not configured' })
+  const result = await updateLxSource(c.env.DB).catch(e => ({ ok: false, message: e.message }))
+  return c.json({ code: 200, data: result })
 })
 
 app.get('/api/song/lyrics', async (c) => {
@@ -541,4 +576,19 @@ app.get('/downloads/:name', async (c) => {
   return new Response(obj.body, { headers })
 })
 
-export default app
+// 定时任务：北京时间每天 0 点（cron 0 16 * * *）拉取 pdone/lx-music-source
+// 的最新音源脚本入库。上游接口失效后社区会更新脚本，定时跟进即"音乐源自动保鲜"；
+// 更新失败时保留当前可用版本，不影响线上解析。
+async function scheduledLxSourceUpdate(event, env, ctx) {
+  if (!env.DB) return
+  ctx.waitUntil(updateLxSource(env.DB).then(result => {
+    console.log(`[lx-source] 定时更新: ok=${result.ok} version=${result.version} ${result.message}`)
+  }).catch(e => {
+    console.error('[lx-source] 定时更新失败:', e.message)
+  }))
+}
+
+export default {
+  fetch: app.fetch,
+  scheduled: scheduledLxSourceUpdate
+}

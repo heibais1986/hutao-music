@@ -51,5 +51,11 @@
       "database_name": "hutao-music",
       "database_id": "20331cf7-2d67-49dc-b617-84f140f2510a"
     }
-  ]
+  ],
+
+  // 定时任务：北京时间每天 0 点（UTC 16:00）拉取 pdone/lx-music-source 的最新音源脚本
+  // 更新 lx 动态音源（D1 内的脚本内容），上游接口失效后跟随社区更新自动保鲜
+  "triggers": {
+    "crons": ["0 16 * * *"]
+  }
 }
