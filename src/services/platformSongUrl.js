@@ -96,6 +96,17 @@ export async function fetchSongUrlDirect(p) {
         if (p.detect === '1') availableQualities = await qqmusic.detectQualities(mid, p.mediaMid)
         url = await qqmusic.getSongUrl(mid, p.mediaMid, q)
         if (!url && q !== 'standard') url = await qqmusic.getSongUrl(mid, p.mediaMid, 'standard')
+        // 官方 QQ 解析对 VIP 歌曲拿不到直链（需登录），回退第三方解析链
+        //（tang 对付费歌曲也能解析、vkeys 返回带 vkey 的官方 CDN 直链等 12 条线路，逐条降级到标准音质）
+        if (!url) {
+          for (const sessionQ of [...new Set([q, 'standard'])]) {
+            try {
+              const r = await fetchWithFallback(qqThirdPartyApis, mid, sessionQ)
+              url = r?.url || null
+            } catch { /* 单音质失败继续降档 */ }
+            if (url) break
+          }
+        }
         break
       }
       case 'B站':

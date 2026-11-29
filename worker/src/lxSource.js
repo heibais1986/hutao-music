@@ -278,4 +278,11 @@ export async function getLxSourceStatus(db) {
   }
 }
 
+// 读取当前入库的源脚本原始记录（供 /api/lx-source/script 镜像端点下发 App）
+export async function getLxSourceScript(db) {
+  const source = await getLxSource(db).catch(() => null)
+  if (!source) return null
+  return { name: source.name, version: source.version, script: source.script, fetchedAt: source.fetchedAt }
+}
+
 export { SOURCE_NAME, SOURCE_URLS, updateLxSource }

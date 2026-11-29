@@ -45,7 +45,7 @@ export async function getToplist() {
       headers, params: { pageNo: 1, rankId: rank.id, pageSize: 50 }, timeout: 10000
     }).then(({ data }) => {
       if (data?.code === '000000' && data?.data?.contents?.length) {
-        const songs = data.data.contents.map(mapSong)
+        const songs = data.data.contents.map(mapSong).filter(song => !song.vip) // 咪咕 VIP 需白金会员，匿名无播放地址，剔除避免点了失败
         return { name: rank.name, cover: data.data.contents[0]?.img || songs[0]?.cover || '', songs }
       }
       return null
@@ -81,7 +81,7 @@ export async function searchSongs(keyword, limit = 50) {
         contentId: s.contentId || '',
         copyrightId: s.copyrightId || ''
       }
-    })
+    }).filter(song => !song.vip) // 咪咕 VIP 需白金会员，匿名无播放地址，剔除避免点了失败
   } catch (e) {
     console.error('MiGu search error:', e.message)
     return []
@@ -179,7 +179,7 @@ export async function getArtistSongs(singerId, artistName, pageNo = 1) {
         contentId: s.contentId || '',
         copyrightId: s.copyrightId || ''
       }
-    })
+    }).filter(song => !song.vip) // 咪咕 VIP 需白金会员，匿名无播放地址，剔除避免点了失败
     // 存在 nextPageUrl 说明还有下一页
     return { songs, hasMore: !!data?.data?.header?.nextPageUrl }
   } catch (e) {
