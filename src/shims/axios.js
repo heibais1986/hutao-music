@@ -79,7 +79,14 @@ async function request(method, url, config = {}) {
     }
     if (config.maxRedirects === 0) reqOptions.disableRedirects = true
     const nativeRes = await withTimeout(capHttp.request(reqOptions), config.timeout)
-    // CapacitorHttp 返回 { data, status, headers }：JSON 响应已按 content-type 自动解析
+    // CapacitorHttp 原生层只按响应 content-type 解析 JSON：
+    // 网易云等平台的接口常返回 text/plain 的 JSON（实测 simiSong/榜单接口如此），
+    // data 会保持为 JSON 字符串导致业务层读不到字段，这里对字符串做一次解析尝试，
+    // 解析失败保持原文（与 worker 垫片"先文本后尝试 JSON.parse"的语义一致）
+    let responseData = nativeRes.data
+    if (typeof responseData === 'string') {
+      try { responseData = JSON.parse(responseData) } catch { /* 非 JSON 保持文本 */ }
+    }
     const headerObj = {}
     for (const [k, v] of Object.entries(nativeRes.headers || {})) headerObj[String(k).toLowerCase()] = v
     headerObj.get = (k) => headerObj[String(k).toLowerCase()] ?? null
@@ -88,10 +95,10 @@ async function request(method, url, config = {}) {
       : nativeRes.status >= 200 && nativeRes.status < 300
     if (!ok) {
       const err = new Error(`Request failed with status code ${nativeRes.status}`)
-      err.response = { status: nativeRes.status, data: nativeRes.data }
+      err.response = { status: nativeRes.status, data: responseData }
       throw err
     }
-    return { data: nativeRes.data, status: nativeRes.status, headers: headerObj }
+    return { data: responseData, status: nativeRes.status, headers: headerObj }
   }
 
   // 以下为 fetch 实现（网页版 / App 内相对路径 / 手动重定向场景）
