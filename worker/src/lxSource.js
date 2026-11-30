@@ -17,6 +17,9 @@
 //   不暴露 DB/R2 等平台绑定与任何环境变量；
 // - 该源已人工通读审查：纯标准 JS、无 eval、网络请求全部经垫片的 fetch。
 
+// 与 Node 服务端共用占位音频拦截逻辑，避免 Worker 端播放错误内容
+import { isRealAudioUrl } from '../../server/services/lxAudioVerify.js'
+
 const SOURCE_NAME = 'qingliang'
 const SOURCE_LABEL = '轻量音源（四平台多源并行）'
 // GitHub 原始地址 + 加速镜像（与仓库 README 提供的两组链接一致）
@@ -258,6 +261,10 @@ export async function resolveViaLxSource(env, p) {
   ])
   const url = await resolve
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return null
+  // 音源解析失败时会回落固定占位音频，校验不通过返回 null，
+  // 让前端提示「无法获取」而不是播放与歌曲无关的声音
+  const durationSec = p.intervalMs ? Math.round(p.intervalMs / 1000) : (p.intervalSec || 0)
+  if (!await isRealAudioUrl(url, durationSec)) return null
   return url
 }
 

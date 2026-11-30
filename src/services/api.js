@@ -191,6 +191,12 @@ export async function getSongUrl(song, quality = 'standard', detect = false) {
   if (song.platformMediaMid) params.set('mediaMid', song.platformMediaMid)
   if (song.sourceUrl) params.set('sourceUrl', song.sourceUrl)
   if (song.musicId) params.set('musicId', song.musicId)
+  // 歌曲元信息：服务端/Worker 的 lx 音源兜底需要按歌名歌手做同曲换源，
+  // 并按时长识别占位短音频；App 直连层早已传，这里补齐服务端回退路径
+  if (song.title) params.set('title', song.title)
+  if (song.artist) params.set('artist', song.artist)
+  if (song.album) params.set('album', song.album)
+  if (song.durationMs) params.set('durationMs', String(song.durationMs))
 
   try {
     const res = await apiFetch(`${API_BASE}/song/url?${params}`)

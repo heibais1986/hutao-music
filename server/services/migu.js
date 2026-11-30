@@ -45,7 +45,9 @@ export async function getToplist() {
       headers, params: { pageNo: 1, rankId: rank.id, pageSize: 50 }, timeout: 10000
     }).then(({ data }) => {
       if (data?.code === '000000' && data?.data?.contents?.length) {
-        const songs = data.data.contents.map(mapSong).filter(song => !song.vip) // 咪咕 VIP 需白金会员，匿名无播放地址，剔除避免点了失败
+        // VIP 歌曲不再剔除：官方 PQ（标准音质）对本平台不收费的版本可直接取到直链，
+        // 真 VIP 版本由路由层的跨平台桥接（songBridge.js）换源，仍能播放完整原版。
+        const songs = data.data.contents.map(mapSong)
         return { name: rank.name, cover: data.data.contents[0]?.img || songs[0]?.cover || '', songs }
       }
       return null
@@ -81,7 +83,10 @@ export async function searchSongs(keyword, limit = 50) {
         contentId: s.contentId || '',
         copyrightId: s.copyrightId || ''
       }
-    }).filter(song => !song.vip) // 咪咕 VIP 需白金会员，匿名无播放地址，剔除避免点了失败
+    })
+    // 不再按 vip 一刀切过滤：咪咕的「vip」标记只代表含会员专属音质（HQ/SQ），
+    // 很多歌曲的 PQ 标准音质官方仍返回完整直链；真正的全档位 VIP 由
+    // 路由层跨平台桥接换源（songBridge.js），过滤掉反而让用户搜不到歌。
   } catch (e) {
     console.error('MiGu search error:', e.message)
     return []
@@ -179,7 +184,8 @@ export async function getArtistSongs(singerId, artistName, pageNo = 1) {
         contentId: s.contentId || '',
         copyrightId: s.copyrightId || ''
       }
-    }).filter(song => !song.vip) // 咪咕 VIP 需白金会员，匿名无播放地址，剔除避免点了失败
+    })
+    // 与搜索一致：VIP 歌曲保留，由路由层桥接兜底，不再一刀切剔除
     // 存在 nextPageUrl 说明还有下一页
     return { songs, hasMore: !!data?.data?.header?.nextPageUrl }
   } catch (e) {
@@ -206,8 +212,12 @@ export async function getSongUrl(contentId, copyrightId, quality = 'standard') {
     console.error('MiGu official API error:', e.message)
   }
 
-  // 2. 官方 API 失败时，使用第三方 API
-  console.log(`[MiGu] Official API failed for ${contentId}, trying third-party APIs...`)
+  // 2. 官方 API 失败时，使用第三方 API。
+  // 实测（2026-11-30）：真 VIP 歌曲的 PQ 官方只返回「会员歌曲试听」提示且无音频地址，
+  // HQ/SQ 要求登录；目前咪咕无可用的第三方解析线路（见 hutao-migu.js 说明）。
+  // 因此这里通常返回 null，由路由层的跨平台桥接（songBridge.js）换源到同曲原版。
+  // 保留调用是为了后续补进新线路时无需改动本文件
+  console.log(`[MiGu] Official API failed for ${contentId}, no usable third-party resolver`)
   const result = await fetchWithFallback(miguThirdPartyApis, contentId, quality)
   return result?.url || null
 }

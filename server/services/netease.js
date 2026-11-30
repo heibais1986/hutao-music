@@ -242,10 +242,16 @@ export async function detectQualities(id) {
   } catch (e) {
     console.error('NetEase detect qualities error:', e.message)
   }
-  if (result.length >= 2) return result
-  // 官方 API 探测结果不足时，用第三方 API 补充探测
+  // 音质菜单统一按 标准 → 高音质 → 无损 的顺序展示
+  const ordered = () => ['standard', 'high', 'lossless'].filter(q => result.includes(q))
+  if (result.length >= 2) return ordered()
+  // 官方 API 探测结果不足时，用第三方 API 补充探测。
+  // meting-url 不区分 level（对任意音质都返回同一个 302 地址），若参与补探测会把
+  // high/lossless 一并误判为可用，故只用支持音质档位的线路探测；
+  // 公共解析接口的无损档多为回落/假无损，补探测阶段不声称「无损」，
+  // 只补 high 与 standard，避免菜单出现无法兑现的档位
+  const qualityAwareApis = neteaseThirdPartyApis.filter(api => api.name !== 'meting-url')
   const thirdPartyProbes = [
-    { q: 'lossless', level: 'lossless' },
     { q: 'high', level: 'exhigh' },
     { q: 'standard', level: 'standard' }
   ]
@@ -253,13 +259,15 @@ export async function detectQualities(id) {
     if (result.includes(p.q)) continue
     try {
       const probeResult = await Promise.race([
-        fetchWithFallback(neteaseThirdPartyApis, id, p.level),
+        fetchWithFallback(qualityAwareApis, id, p.level),
         new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000))
       ])
       if (probeResult?.url) result.push(p.q)
     } catch {}
   }
-  return result.length ? result : ['standard']
+  // standard 是最低档，官方探测全挂时也要保证菜单里有默认档
+  if (!result.includes('standard')) result.push('standard')
+  return ordered()
 }
 
 export async function getLyrics(id) {

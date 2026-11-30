@@ -19,6 +19,7 @@ import { kuwoThirdPartyApis } from '../../server/services/hutao-kuwo.js'
 import { kugouThirdPartyApis } from '../../server/services/hutao-kugou.js'
 import { fetchWithFallback } from '../../server/services/thirdPartyApis.js'
 import { resolveViaLxSource } from './lxMusicSource'
+import { resolveViaSongBridge } from '../../server/services/songBridge.js'
 
 // 与 api.js 相同的服务端基地址：https 直链的代理回退地址指向它
 const API_ORIGIN = import.meta.env.VITE_API_BASE || ''
@@ -166,6 +167,20 @@ export async function fetchSongUrlDirect(p) {
       })
       if (lxUrl) url = lxUrl
     } catch { /* lx 解析失败继续走后续兜底 */ }
+  }
+
+  // 酷狗 / 咪咕 VIP 的最后兜底：App 内直连其他平台找同曲原版直链，
+  // 与服务端 / Worker 保持一致（严格匹配，见 server/services/songBridge.js）
+  if (!url && ['酷狗音乐', '咪咕音乐'].includes(p.platform) && p.title) {
+    try {
+      const bridgeUrl = await resolveViaSongBridge({
+        platform: p.platform,
+        title: p.title,
+        artist: p.artist,
+        durationMs: p.durationMs
+      })
+      if (bridgeUrl) url = bridgeUrl
+    } catch { /* 桥接失败保持 url 为 null */ }
   }
 
   if (!url) return { url: null, directUrl: '', availableQualities }

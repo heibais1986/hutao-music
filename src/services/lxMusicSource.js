@@ -14,6 +14,9 @@
 // 覆盖范围：QQ音乐(tx)/网易云音乐(wy)/酷狗音乐(kg)/酷我音乐(kw)，
 // 多线路并发取链 + 音频头校验（详见 qingliang 源码）。
 import { isNativeApp } from '../utils/nativeMedia'
+// 占位音频黑名单：App 端只做同步判断，避免 WebView 跨域 Range 请求被 CORS 拦截；
+// 服务端 / Worker 会再做一次体积校验
+import { isKnownPlaceholderUrl } from '../../server/services/lxAudioVerify.js'
 
 const SCRIPT_URLS = [
   '{origin}/api/lx-source/script', // Worker/D1 镜像（每日定时更新）
@@ -248,5 +251,8 @@ export async function resolveViaLxSource(p) {
   ])
   const url = await resolve
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return null
+  // 音源解析失败时回落的固定占位音频会让播放器「放错歌」，命中黑名单直接丢弃，
+  // 由上层继续回退到服务端解析链
+  if (isKnownPlaceholderUrl(url)) return null
   return url
 }

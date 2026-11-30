@@ -11,6 +11,13 @@ const headers = {
   'Cookie': 'kw_token='
 }
 
+// 搜索接口对空的 csrf / kw_token Cookie 敏感，偶发返回 418；
+// 榜单接口仍用上面的完整头，故搜索单独使用干净请求头
+const searchHeaders = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36',
+  'Referer': 'https://www.kuwo.cn/'
+}
+
 // 酷我音乐排行榜配置（sourceid 来自 m.kuwo.cn 榜单页，榜单名与官网一致）
 // 数据接口 m.kuwo.cn/newh5app/wapi/api/www/bang/bang/musicList 无需 CSRF，
 // 用 sourceid（而非榜单 id）即可拉取，绕过 www.kuwo.cn 的 kw_token 限制
@@ -61,7 +68,8 @@ async function fetchChart(sourceid) {
     platform: '酷我音乐',
     audioUrl: '',
     sourceUrl: '',
-    vip: item.payInfo?.paytype !== 0
+    // 与搜索结果统一按 paytype 判定 VIP，缺失字段时视为免费，避免误标
+    vip: Number(item.payInfo?.paytype ?? 0) !== 0
   }))
 }
 
@@ -74,7 +82,7 @@ export async function searchSongs(keyword, limit = 50) {
         encoding: 'utf8', rformat: 'json', mobi: '1', issubtitle: '1',
         show_copyright_off: '1', pn: '0', rn: String(limit), all: keyword
       },
-      headers,
+      headers: searchHeaders,
       timeout: 8000
     })
     if (!data?.abslist?.length) return []
@@ -91,7 +99,9 @@ export async function searchSongs(keyword, limit = 50) {
       platform: '酷我音乐',
       audioUrl: '',
       sourceUrl: '',
-      vip: false
+      // 实测 2026-11-30：搜索结果里周杰伦歌曲 payInfo.paytype=3（VIP），
+      // 旧代码硬编码 vip:false 导致 VIP 标记永远不显示；缺失 payInfo 视为免费
+      vip: Number(item.payInfo?.paytype ?? 0) !== 0
     }))
   } catch (e) {
     console.error('Kuwo search error:', e.message)

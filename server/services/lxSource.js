@@ -12,6 +12,9 @@
 // - 脚本经人工通读审查：MIT、无 eval、网络请求全部经垫片发出；
 // - 每次执行完立即从 globalThis 移除注入对象，且不缓存脚本中的任何外部状态。
 
+// 拦截音源回落的固定占位音频（详见 lxAudioVerify.js）
+import { isRealAudioUrl } from './lxAudioVerify.js'
+
 const SOURCE_URLS = [
   'https://raw.githubusercontent.com/pdone/lx-music-source/main/qingliang/latest.js',
   'https://gh-proxy.org/raw.githubusercontent.com/pdone/lx-music-source/main/qingliang/latest.js'
@@ -153,6 +156,9 @@ export async function resolveViaLxSource(p) {
     cachedRuntime = initRuntime(source.script, source.version)
   }
 
+  // 歌曲名/歌手/时长由路由层透传，供音源「同曲换源」匹配使用；
+  // 早期版本这些字段恒为空，音源会按空名称搜索并命中与歌曲无关的兜底音频
+  const durationSec = Number(p.durationMs) > 0 ? Math.round(Number(p.durationMs) / 1000) : 0
   // musicInfo 字段对齐 lx 音源的读取习惯（getId 按平台取 ID 字段）
   const musicInfo = {
     songmid: p.mid || p.id,
@@ -162,17 +168,24 @@ export async function resolveViaLxSource(p) {
     rid: platformKey === 'kw' ? String(p.id || '').replace(/^MUSIC_/, '') : '',
     copyrightId: p.copyrightId || '',
     albumId: '',
-    name: '', songname: '', songName: '',
-    singer: '', artist: '',
-    album: '', albumName: '',
-    interval: 0
+    name: p.title || '', songname: p.title || '', songName: p.title || '',
+    singer: p.artist || '', artist: p.artist || '',
+    album: p.album || '', albumName: p.album || '',
+    interval: durationSec
   }
   try {
     const url = await Promise.race([
       Promise.resolve(cachedRuntime.resolve(platformKey, musicInfo, QUALITY_TO_LX[p.quality] || '128k')),
       new Promise((_, reject) => setTimeout(() => reject(new Error('lx 音源解析超时')), RESOLVE_TIMEOUT_MS))
     ])
-    return typeof url === 'string' && /^https?:\/\//i.test(url) ? url : null
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return null
+    // 音源解析失败时会回落到固定占位音频（约 171KB 的提示音），
+    // 校验不通过就返回 null，让前端提示「无法获取」，而不是播放错误内容
+    if (!await isRealAudioUrl(url, durationSec)) {
+      console.warn('[lx] 丢弃占位/短音频:', url.slice(0, 90))
+      return null
+    }
+    return url
   } catch (e) {
     console.warn('[lx] 解析失败:', e.message)
     return null

@@ -13,6 +13,7 @@ import { kuwoThirdPartyApis } from '../services/hutao-kuwo.js'
 import { kugouThirdPartyApis } from '../services/hutao-kugou.js'
 import { fetchWithFallback } from '../services/thirdPartyApis.js'
 import { resolveViaLxSource } from '../services/lxSource.js'
+import { resolveViaSongBridge } from '../services/songBridge.js'
 
 const router = Router()
 
@@ -31,7 +32,8 @@ function sanitizeLyricsText(text) {
 }
 
 router.get('/url', async (req, res) => {
-  const { platform, id, bvid, cid, mid, mediaMid, musicId, contentId, copyrightId, quality, detect, source } = req.query
+  const { platform, id, bvid, cid, mid, mediaMid, musicId, contentId, copyrightId, quality, detect, source,
+    title, artist, album, durationMs } = req.query
   if (!platform || !id) {
     return res.json({ code: 400, message: 'platform and id required' })
   }
@@ -152,10 +154,25 @@ router.get('/url', async (req, res) => {
           mediaMid,
           copyrightId,
           contentId,
+          // 歌曲名/歌手/时长供音源同曲换源与短音频校验使用，
+          // 与 App 直连层传参保持一致（前端 /api/song/url 已补这些 query 参数）
+          title,
+          artist,
+          album,
+          durationMs,
           quality: q
         })
         if (lxUrl) url = lxUrl
       } catch { /* lx 解析失败继续走后续兜底 */ }
+    }
+    // 酷狗 / 咪咕 VIP 的最后兜底：本平台官方与第三方均拿不到完整版时，
+    // 用歌名 + 歌手在 QQ / 网易云 / 酷我找同曲原版直链（严格匹配，见 songBridge.js）。
+    // 其余平台已有可用解析链，不启用桥接，避免无谓的搜索请求与误换源风险。
+    if (!url && ['酷狗音乐', '咪咕音乐'].includes(platform) && title) {
+      try {
+        const bridgeUrl = await resolveViaSongBridge({ platform, title, artist, durationMs })
+        if (bridgeUrl) url = bridgeUrl
+      } catch { /* 桥接失败保持 url 为 null，前端提示无法获取 */ }
     }
     // url 始终返回 /api/proxy/audio 同源代理地址：旧版 App 与无 CORS 的域名继续走它，行为不变。
     // 1.0.8 新增 directUrl：https 的 CDN 直链单独返回，新版前端优先直连（与 Worker 保持一致）；

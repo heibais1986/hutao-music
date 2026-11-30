@@ -27,6 +27,8 @@ import { searchWithThirdParty } from '../../server/services/hutao-search.js'
 // lx 动态音源：每日定时（北京时间 0 点，cron 0 16 * * *）从 pdone/lx-music-source
 // 拉取社区维护的轻量音源脚本存入 D1，播放地址解析时在 Worker 内执行获取直链
 import { resolveViaLxSource, getLxSourceStatus, getLxSourceScript, updateLxSource } from './lxSource.js'
+// 跨平台同曲换源：复用 Node 版 services，Worker 端 axios 垫片已由 wrangler alias 提供
+import { resolveViaSongBridge } from '../../server/services/songBridge.js'
 
 const app = new Hono()
 
@@ -205,11 +207,14 @@ app.get('/api/song/url', async (c) => {
   // 注意：不能写 const q_ = c.req.query 再调用——方法被剥离后 this 会丢失；
   // 用箭头函数包一层保住上下文
   const q_ = (name) => c.req.query(name)
-  const { platform, id, bvid, cid, mid, mediaMid, musicId, contentId, copyrightId, quality, detect, source } = {
+  const { platform, id, bvid, cid, mid, mediaMid, musicId, contentId, copyrightId, quality, detect, source,
+    title, artist, album, durationMs } = {
     platform: q_('platform'), id: q_('id'), bvid: q_('bvid'), cid: q_('cid'),
     mid: q_('mid'), mediaMid: q_('mediaMid'), musicId: q_('musicId'),
     contentId: q_('contentId'), copyrightId: q_('copyrightId'),
-    quality: q_('quality'), detect: q_('detect'), source: q_('source')
+    quality: q_('quality'), detect: q_('detect'), source: q_('source'),
+    // 歌曲元信息：供 lx 音源同曲换源匹配与占位音频校验，与 Node 版路由一致
+    title: q_('title'), artist: q_('artist'), album: q_('album'), durationMs: q_('durationMs')
   }
   if (!platform || !id) return c.json({ code: 400, message: 'platform and id required' })
 
@@ -330,10 +335,23 @@ app.get('/api/song/url', async (c) => {
           mediaMid,
           copyrightId,
           contentId,
+          // Worker 版 lx 音源用 name/singer/intervalMs 接收歌曲元信息
+          name: title,
+          singer: artist,
+          album,
+          intervalMs: Number(durationMs) || 0,
           quality: q
         })
         if (lxUrl) url = lxUrl
       } catch { /* lx 音源解析失败继续走后续兜底 */ }
+    }
+    // 酷狗 / 咪咕 VIP 的最后兜底：用歌名 + 歌手在 QQ / 网易云 / 酷我找同曲原版直链
+    //（严格匹配，见 server/services/songBridge.js），与 Express / App 直连层行为一致
+    if (!url && ['酷狗音乐', '咪咕音乐'].includes(platform) && title) {
+      try {
+        const bridgeUrl = await resolveViaSongBridge({ platform, title, artist, durationMs })
+        if (bridgeUrl) url = bridgeUrl
+      } catch { /* 桥接失败保持 url 为 null */ }
     }
     // url 始终返回 /api/proxy/audio 同源代理地址：旧版 App 与无 CORS 的域名继续走它，行为不变。
     // 1.0.8 新增 directUrl：https 的 CDN 直链单独返回，新版前端优先直连——
