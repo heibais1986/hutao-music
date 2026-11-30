@@ -23,12 +23,15 @@ function isPlayableUrl(url) {
   return !badPatterns.some(re => re.test(url))
 }
 
-// 尝试调用单个 API，5秒超时，返回 { url, lyric, ... } 或 null
-async function tryApi(name, fn) {
+// 尝试调用单个 API，返回 { url, lyric, ... } 或 null。
+// timeoutMs 由线路自身声明（api.timeout），未声明时沿用 5 秒默认值：
+// 主线路 xunhuisi 偶发响应 5~6 秒，若仍按 5 秒腰斩会被误判失败并降级到低音质线路。
+// 参数：name - 线路名；fn - 请求函数；timeoutMs - 该线路允许的最长等待时间
+async function tryApi(name, fn, timeoutMs = 5000) {
   try {
     const result = await Promise.race([
       fn(),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000))
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs))
     ])
     // 除 http 前缀外还要排除"网页链接"，避免把详情页地址当成播放地址返回
     if (result?.url && isPlayableUrl(result.url)) {
@@ -44,7 +47,7 @@ async function tryApi(name, fn) {
 // 参数：apis - API 数组，songId - 歌曲ID，quality - 音质档位
 export async function fetchWithFallback(apis, songId, quality) {
   for (const api of apis) {
-    const result = await tryApi(api.name, () => api.fetch(songId, quality))
+    const result = await tryApi(api.name, () => api.fetch(songId, quality), api.timeout)
     if (result) {
       console.log(`[ThirdParty] ${api.name} success for ${songId}`)
       return result

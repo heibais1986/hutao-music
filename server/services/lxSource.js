@@ -1,0 +1,180 @@
+// lx 社区音源（Node/Express 版）：与 Worker、App 直连层能力对齐。
+// 官方接口与第三方解析链都拿不到地址时，执行社区维护的「轻量音源」脚本取链。
+//
+// 为什么需要它：第三方公共解析接口经常集体失效（2026-11-30 实测 12 条线路仅剩
+// xunhuisi 可用），单点依赖很容易再次导致 VIP 歌曲整体无法播放；而
+// pdone/lx-music-source 的 qingliang 脚本由社区持续维护，多线路并发取链，
+// 上游接口失效后会自动更新。Worker 与 App 已接入，这里补齐 Node 版。
+//
+// 安全边界（与 Worker / App 一致）：
+// - 只拉取固定仓库路径的脚本，校验大小与特征标记后才使用；
+// - 执行环境只暴露 lx 运行时垫片（fetch 回调 + 事件注册），不暴露业务对象；
+// - 脚本经人工通读审查：MIT、无 eval、网络请求全部经垫片发出；
+// - 每次执行完立即从 globalThis 移除注入对象，且不缓存脚本中的任何外部状态。
+
+const SOURCE_URLS = [
+  'https://raw.githubusercontent.com/pdone/lx-music-source/main/qingliang/latest.js',
+  'https://gh-proxy.org/raw.githubusercontent.com/pdone/lx-music-source/main/qingliang/latest.js'
+]
+const SCRIPT_TTL_MS = 20 * 60 * 60 * 1000 // 20 小时：跨过每天 0 点后的首次解析自动刷新
+const RESOLVE_TIMEOUT_MS = 15000
+const MIN_SCRIPT_SIZE = 1024
+const MAX_SCRIPT_SIZE = 300 * 1024
+
+// 平台名 → lx 音源的 source 键（qingliang 支持 tx/wy/kg/kw 四平台）
+const PLATFORM_TO_LX = {
+  'QQ音乐': 'tx',
+  '网易云音乐': 'wy',
+  '酷狗音乐': 'kg',
+  '酷我音乐': 'kw'
+}
+// 音质档位 → lx 音质的 type 值
+const QUALITY_TO_LX = { standard: '128k', high: '320k', lossless: 'flac' }
+
+let cachedSource = null // { script, version, name, fetchedAt }
+let cachedRuntime = null // { key, resolve }
+
+// 校验脚本文本是否像有效的 lx 音源（大小 + 特征标记），返回元信息或 null
+function validateScript(script) {
+  if (typeof script !== 'string' || script.length < MIN_SCRIPT_SIZE || script.length > MAX_SCRIPT_SIZE) return null
+  if (!script.includes('globalThis.lx') || !script.includes('EVENT_NAMES') || !script.includes('musicUrl')) return null
+  const name = (script.match(/@name\s+([^\r\n*]+)/) || [])[1]?.trim() || 'qingliang'
+  const version = (script.match(/@version\s+([^\r\n*]+)/) || [])[1]?.trim() || ''
+  return { script, name, version }
+}
+
+// 确保音源脚本就绪：缓存未过期直接用，否则按 GitHub raw → gh-proxy 顺序刷新。
+// 参数：force - 是否强制刷新；返回脚本文稿元信息或 null（全部拉取失败时退回旧缓存）
+async function ensureLxSource(force = false) {
+  if (cachedSource && !force && Date.now() - cachedSource.fetchedAt < SCRIPT_TTL_MS) return cachedSource
+  for (const url of SOURCE_URLS) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(20000) })
+      if (!res.ok) continue
+      const valid = validateScript(await res.text())
+      if (!valid) continue
+      cachedSource = { ...valid, fetchedAt: Date.now() }
+      cachedRuntime = null // 脚本变更后重建运行时
+      return cachedSource
+    } catch (e) {
+      console.warn(`[lx] 音源脚本拉取失败(${url.slice(0, 40)}…):`, e.message)
+    }
+  }
+  // 拉取全失败时保留旧版本（可能过期但大概率仍可用），避免一次网络抖动就失去兜底
+  return cachedSource
+}
+
+// 创建 lx 运行时垫片：实现源脚本用到的最小 API 面。
+// request 回调协议与 lx-music 一致：callback(error, { statusCode, headers, body }, body)，
+// 返回取消函数供源脚本中断超时请求；底层用 Node 原生 fetch，无额外依赖。
+function createLxShim() {
+  const handlers = {}
+  const EVENT_NAMES = {
+    request: '__lx_request__',
+    inited: '__lx_inited__',
+    updateAlert: '__lx_update_alert__',
+    status: '__lx_status__'
+  }
+  const lx = {
+    version: '2.0.0',
+    EVENT_NAMES,
+    env: { version: '2.0.0' },
+    on(event, handler) { handlers[event] = handler },
+    send() {},
+    request(url, options = {}, callback) {
+      const controller = new AbortController()
+      const timeout = Number(options.timeout) > 0 ? Number(options.timeout) : 15000
+      const timer = setTimeout(() => controller.abort(), timeout)
+      fetch(url, {
+        method: options.method || 'GET',
+        headers: options.headers || {},
+        body: options.body !== undefined && options.method !== 'GET' ? options.body : undefined,
+        redirect: 'follow',
+        signal: controller.signal
+      }).then(async (res) => {
+        clearTimeout(timer)
+        const text = await res.text()
+        callback(null, { statusCode: res.status, headers: Object.fromEntries(res.headers.entries()), body: text }, text)
+      }).catch((e) => {
+        clearTimeout(timer)
+        callback(e)
+      })
+      return () => {
+        clearTimeout(timer)
+        try { controller.abort() } catch { /* 已完成的请求忽略 */ }
+      }
+    },
+    utils: {}
+  }
+  return { lx, handlers, EVENT_NAMES }
+}
+
+// 在隔离作用域内执行源脚本并捕获解析入口。
+// 参数：script - 脚本文本；version - 版本号；返回 { resolve(source, musicInfo, quality) }
+function initRuntime(script, version) {
+  const { lx, handlers, EVENT_NAMES } = createLxShim()
+  globalThis.lx = lx
+  globalThis.__QINGLIU_CONFIG__ = {
+    requestTimeoutMs: 6000,
+    headTimeoutMs: 4000,
+    totalTimeoutMs: 12000,
+    maxHttpRequests: 6,
+    maxResolverJobs: 3
+  }
+  try {
+    new Function(script)()
+  } finally {
+    delete globalThis.lx
+    delete globalThis.__QINGLIU_CONFIG__
+  }
+  const requestHandler = handlers[EVENT_NAMES.request]
+  if (typeof requestHandler !== 'function') throw new Error('音源脚本未注册请求处理器')
+  return {
+    key: version,
+    resolve(source, musicInfo, quality) {
+      return requestHandler({ action: 'musicUrl', source, info: { musicInfo, type: quality } })
+    }
+  }
+}
+
+/**
+ * 通过 lx 音源解析播放地址，仅支持 QQ/网易/酷狗/酷我四平台。
+ * @param {object} p { platform(平台名), id, mid, mediaMid, copyrightId, contentId,
+ *                     quality('standard'|'high'|'lossless') }
+ * @returns {Promise<string|null>} 音频直链；不支持平台/脚本未就绪/解析失败返回 null
+ */
+export async function resolveViaLxSource(p) {
+  const platformKey = PLATFORM_TO_LX[p.platform]
+  if (!platformKey) return null
+  const source = await ensureLxSource()
+  if (!source) return null
+
+  if (!cachedRuntime || cachedRuntime.key !== source.version + ':' + source.fetchedAt) {
+    cachedRuntime = initRuntime(source.script, source.version)
+  }
+
+  // musicInfo 字段对齐 lx 音源的读取习惯（getId 按平台取 ID 字段）
+  const musicInfo = {
+    songmid: p.mid || p.id,
+    mid: p.mid || p.id,
+    id: p.id,
+    hash: platformKey === 'kg' ? p.id : '',
+    rid: platformKey === 'kw' ? String(p.id || '').replace(/^MUSIC_/, '') : '',
+    copyrightId: p.copyrightId || '',
+    albumId: '',
+    name: '', songname: '', songName: '',
+    singer: '', artist: '',
+    album: '', albumName: '',
+    interval: 0
+  }
+  try {
+    const url = await Promise.race([
+      Promise.resolve(cachedRuntime.resolve(platformKey, musicInfo, QUALITY_TO_LX[p.quality] || '128k')),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('lx 音源解析超时')), RESOLVE_TIMEOUT_MS))
+    ])
+    return typeof url === 'string' && /^https?:\/\//i.test(url) ? url : null
+  } catch (e) {
+    console.warn('[lx] 解析失败:', e.message)
+    return null
+  }
+}

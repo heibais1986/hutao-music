@@ -1,4 +1,6 @@
 import axios from 'axios'
+import { qqThirdPartyApis } from './hutao-qq.js'
+import { fetchWithFallback } from './thirdPartyApis.js'
 
 const BASE = 'https://u.y.qq.com/cgi-bin/musicu.fcg'
 
@@ -299,8 +301,9 @@ export async function getSongUrl(mid, mediaMid, quality = 'standard') {
     console.error('QQ official API error:', e.message)
   }
 
-  // 官方 API 失败时不再自动降级第三方 API，仅返回空地址
-  console.log(`[QQ] Official API failed for ${mid}, no fallback`)
+  // 官方 API 失败时不再在模块内降级：第三方兜底统一放在 /api/song/url 路由层，
+  // 避免 Worker / App 直连层重复调用同一条解析链
+  console.log(`[QQ] Official API failed for ${mid}, fallback handled by route`)
   return null
 }
 
@@ -340,8 +343,25 @@ export async function detectQualities(mid, mediaMid) {
   } catch (e) {
     console.error('QQ detect qualities error:', e.message)
   }
-  // 官方 API 探测结果不足时，不再自动降级第三方 API
-  return result.length ? result : ['standard']
+  // 官方探测链路现已被风控（拿不到 purl），结果为空时补探测第三方解析链：
+  // 只补 high 一档 —— xunhuisi 实测可返回 320k 直链，不补会让音质菜单
+  // 永远只显示「标准」；无损档的 flac 是加密解密接口不可直放，不探测以免空等。
+  // 第三方接口需要歌曲 mid，不能用文件 mediaMid（useMid）
+  if (!result.includes('high')) {
+    try {
+      const probeResult = await Promise.race([
+        fetchWithFallback(qqThirdPartyApis, mid, 'high'),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 6000))
+      ])
+      if (probeResult?.url) result.push('high')
+    } catch {}
+  }
+  // standard 是最低档，第三方解析链恒定可用；官方探测全挂时也要补上，
+  // 避免音质菜单只剩 high、甚至把用户默认的 standard 判成不可用而强制切档
+  if (!result.includes('standard')) result.unshift('standard')
+  // 统一按 标准 → 高音质 → 无损 的顺序返回，前端菜单据此顺序展示
+  const order = ['standard', 'high', 'lossless']
+  return order.filter(q => result.includes(q))
 }
 
 export async function getLyrics(mid) {

@@ -12,6 +12,7 @@ import { qqThirdPartyApis } from '../services/hutao-qq.js'
 import { kuwoThirdPartyApis } from '../services/hutao-kuwo.js'
 import { kugouThirdPartyApis } from '../services/hutao-kugou.js'
 import { fetchWithFallback } from '../services/thirdPartyApis.js'
+import { resolveViaLxSource } from '../services/lxSource.js'
 
 const router = Router()
 
@@ -83,6 +84,18 @@ router.get('/url', async (req, res) => {
           if (detect === '1') availableQualities = await qqmusic.detectQualities(mid || id, mediaMid)
           url = await qqmusic.getSongUrl(mid || id, mediaMid, q)
           if (!url && q !== 'standard') url = await qqmusic.getSongUrl(mid || id, mediaMid, 'standard')
+          // 官方 vkey 接口匿名请求现已被风控（retcode 104009），VIP 歌曲更是拿不到 purl。
+          // 与 Worker / App 直连层保持一致：官方取不到时回退第三方解析链，
+          // 逐条降级到标准音质；第三方需歌曲 mid（不能用 mediaMid 文件 mid）
+          if (!url) {
+            for (const sessionQ of [...new Set([q, 'standard'])]) {
+              try {
+                const r = await fetchWithFallback(qqThirdPartyApis, mid || id, sessionQ)
+                url = r?.url || null
+              } catch { /* 单音质失败继续降档 */ }
+              if (url) break
+            }
+          }
           break
         case 'B站':
           // 音频馆歌曲走 auid；搜索到的音乐视频按 bvid 取真实的视频音频流
@@ -125,6 +138,24 @@ router.get('/url', async (req, res) => {
           }
           break
       }
+    }
+    // 官方与第三方解析都拿不到直链时，回退 lx 社区音源（多线路并发取链 +
+    // 音频头校验，脚本每日自动保鲜），覆盖 QQ/网易/酷狗/酷我四平台；
+    // 与 Worker / App 直连层保持一致，避免单个第三方接口失效就整体播不了。
+    // 咪咕/B站/抖音不在 lx 覆盖范围内，维持原有解析路径。
+    if (!url && ['QQ音乐', '网易云音乐', '酷狗音乐', '酷我音乐'].includes(platform)) {
+      try {
+        const lxUrl = await resolveViaLxSource({
+          platform,
+          id,
+          mid: mid || id,
+          mediaMid,
+          copyrightId,
+          contentId,
+          quality: q
+        })
+        if (lxUrl) url = lxUrl
+      } catch { /* lx 解析失败继续走后续兜底 */ }
     }
     // url 始终返回 /api/proxy/audio 同源代理地址：旧版 App 与无 CORS 的域名继续走它，行为不变。
     // 1.0.8 新增 directUrl：https 的 CDN 直链单独返回，新版前端优先直连（与 Worker 保持一致）；
