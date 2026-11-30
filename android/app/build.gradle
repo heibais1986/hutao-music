@@ -7,9 +7,9 @@ android {
         applicationId "com.hutao.music"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        // 1.5.0：QQ VIP 回退第三方解析链；咪咕 VIP（需白金会员）从结果剔除
-        versionCode 27
-        versionName "1.5.0"
+        // 1.5.1：酷狗/咪咕 VIP 同曲换源可播放，拦截 lx 占位音频，咪咕 VIP 恢复展示
+        versionCode 28
+        versionName "1.5.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
