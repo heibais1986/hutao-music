@@ -200,7 +200,7 @@ import { getSongUrl, getLyrics } from '../services/api'
 import { toAbsolute } from '../services/api'
 import { downloadSongToLocal, resolveLocalPlayUrl } from '../utils/localMusic'
 import { initAudioGraph, enableSpectrumGraph, setGraphVolume, resumeAudio, setSpectrumActive, registerCanvas, isGraphActive } from '../utils/spectrum'
-import { nativeUpdateState, nativeSetPlaybackActive, nativeIsOtherAppPlaying, nativeStartResumeWatch, nativeStopResumeWatch, registerNativeMediaCommands, unregisterNativeMediaCommands, isNativeApp } from '../utils/nativeMedia'
+import { nativeUpdateState, nativeSetPlaybackActive, nativeIsOtherAppPlaying, nativeStartResumeWatch, nativeStopResumeWatch, registerNativeMediaCommands, unregisterNativeMediaCommands, isNativeApp, nativeClearHeadsetPause, watchWebAudioOutputDisconnect } from '../utils/nativeMedia'
 import Playlist from './Playlist.vue'
 import AudioVisualizer from './AudioVisualizer.vue'
 
@@ -435,6 +435,8 @@ let nativeFocusRequestSeq = 0
 const RESUME_RETRY_DELAYS = [600, 1400, 3000, 5000]
 const RESUME_MAX_ATTEMPTS = 10
 let unregisterMiniSpec = null
+// 网页版「耳机/蓝牙断开」监听的卸载函数（App 内由原生插件负责，返回空函数）
+let unwatchHeadset = null
 // 进度落盘节流：timeupdate 约每秒 4 次，不必每次都写 localStorage。
 let lastPersistAt = 0
 
@@ -978,12 +980,43 @@ function pushNativeState() {
   })
 }
 
-// 注册原生命令入口：通知按钮/锁屏/线控的点击由原生 eval 回调到这里，交给 store 执行真正的播控
+/**
+ * 耳机 / 蓝牙断开：按「用户主动暂停」处理，绝不按「被其他应用临时打断」处理。
+ *
+ * 根因：onAudioPause 会把任何媒体 pause 事件都建立成「待自动续播」的中断意图，
+ * 原生还有 5 秒静默看门狗；系统因拔耳机暂停媒体后，这套机制会在几秒内把音乐
+ * 又从扬声器放出来，用户看到的就是「耳机断了 App 还在播」。所以这里必须先
+ * clearInterruptionResume() 掐断续播链路，再走用户主动暂停路径落盘并释放焦点。
+ */
+function handleHeadsetDisconnect() {
+  if (!store.currentSong && !resumeAfterInterruption) return
+  clearInterruptionResume()
+  // isPlaying 为真时走 togglePlay：它的 watch 会同步释放原生焦点、暂停媒体并落盘；
+  // 为假（例如系统已先暂停媒体、前端刚建立续播意图）时不能 toggle，否则会翻成播放，
+  // 需按用户主动暂停收尾，避免残留的音频焦点请求挡住下一次手动播放。
+  if (store.isPlaying) {
+    store.togglePlay()
+  } else {
+    if (audio && !audio.paused) pauseAudioInternally()
+    if (isNativeApp()) nativeSetPlaybackActive(false)
+    store.persistPlayback()
+  }
+  pushNativeState()
+  // 通知原生解除自动续播抑制（旧版 APK 无此方法时 nativeMedia 内部静默跳过）
+  nativeClearHeadsetPause()
+}
+
+// 注册原生命令入口：通知按钮/锁屏/线控/耳机断开由原生 eval 回调到这里，交给 store 执行真正的播控
 function setupNativeMedia() {
   registerNativeMediaCommands((cmd, arg) => {
     // 焦点回调由原生直接通知，处理函数内部已同步 UI/通知，不能再走后面的旧状态推送。
     if (cmd === 'audioFocusChange') {
       onNativeAudioFocusChange(arg)
+      return
+    }
+    // 耳机断开是独立语义：清续播意图 + 用户主动暂停，处理完立即返回
+    if (cmd === 'headsetDisconnect') {
+      handleHeadsetDisconnect()
       return
     }
     switch (cmd) {
@@ -1392,6 +1425,9 @@ function onImgError(e) {
 onMounted(() => {
   initAudio()
   setupMediaSession()
+  // 网页版浏览器：音频输出设备被移除（拔耳机 / 蓝牙断开）时暂停；
+  // App 内由原生 MusicControlPlugin 处理，这里返回空函数
+  unwatchHeadset = watchWebAudioOutputDisconnect(handleHeadsetDisconnect)
   document.addEventListener('click', onDocClick)
   // 捕获阶段注册一次性手势解锁：确保首次点击/触摸在用户手势栈内恢复 AudioContext
   document.addEventListener('click', onFirstGesture, { capture: true, once: true })
@@ -1414,6 +1450,7 @@ onUnmounted(() => {
   if (isNativeApp()) nativeSetPlaybackActive(false)
   if (playFailedTimer) clearTimeout(playFailedTimer)
   if (unregisterMiniSpec) unregisterMiniSpec()
+  if (unwatchHeadset) { unwatchHeadset(); unwatchHeadset = null }
   // 组件销毁前保存进度，避免路由切换/WebView 重载丢失续播位置。
   saveProgressOnHide()
   // 移除原生播控命令入口，避免残留回调引用已销毁组件

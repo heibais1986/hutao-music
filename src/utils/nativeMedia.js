@@ -4,7 +4,7 @@
 // Capacitor 的 WebView 不会把 navigator.mediaSession 接到 Android 平台的 MediaSession，
 // 所以网页里设置的锁屏信息不会变成通知栏里「正在播放 + 播放/暂停/上一首/下一首」的控制条。
 // 原生侧由 com.hutao.music.MusicControlPlugin 提供 updateState（推送状态）与 stop（收起通知），
-// 并用 Bridge.eval 调用这里的 window.__hutaoMediaCmd 把按钮点击送回网页。
+// 并用 Bridge.eval 调用这里的 window.__hutaoMediaCmd 把按钮点击、耳机断开等事件送回网页。
 //
 // 网页版（浏览器）里 window.Capacitor 不存在，所有方法退化为空操作，不影响播放。
 
@@ -121,7 +121,18 @@ export function nativeStopResumeWatch() {
 }
 
 /**
- * 注册原生 → 网页的命令入口（通知按钮 / 锁屏 / 线控 / 音频焦点变化）。
+ * 网页已按「用户主动暂停」处理完耳机断开，解除原生的自动续播抑制。
+ * 旧版 APK 没有 clearHeadsetPause 插件方法时静默跳过：网页自己已清掉续播意图，
+ * 不影响播放；原生侧另有 15 秒兜底超时，抑制不会永久残留。
+ */
+export function nativeClearHeadsetPause() {
+  const p = plugin()
+  if (!p || typeof p.clearHeadsetPause !== 'function') return
+  p.clearHeadsetPause().catch(() => {})
+}
+
+/**
+ * 注册原生 → 网页的命令入口（通知按钮 / 锁屏 / 线控 / 音频焦点变化 / 耳机断开）。
  * @param {(cmd: string, arg: number|object) => void} handler
  */
 export function registerNativeMediaCommands(handler) {
@@ -138,4 +149,110 @@ export function registerNativeMediaCommands(handler) {
 /** 卸载命令入口，组件销毁时调用，防止残留回调引用已销毁的 store */
 export function unregisterNativeMediaCommands() {
   delete window.__hutaoMediaCmd
+}
+
+// ==================== 网页版：耳机/蓝牙断开兜底 ====================
+//
+// 浏览器没有「耳机拔出」标准事件，唯一可用信号是 navigator.mediaDevices 的
+// devicechange（音频输出设备增删）。Android App 内不走这里：原生插件监听
+// ACTION_AUDIO_BECOMING_NOISY / HEADSET_PLUG / AudioDeviceCallback，更准也更可靠。
+//
+// 为避免误暂停，只在下面两个条件同时成立时才回调：
+//   1) 基线里记录到的某个「外接输出设备」从设备列表消失；
+//   2) 复查时列表里已没有任何外接输出设备（说明不是切换到另一副耳机）。
+// 首次枚举只建立基线，不触发；插上耳机（设备增加）也绝不触发。
+
+// 有 label 时用来识别外接输出；label 不可用（未授权）时退化为按设备数量变化判断
+const EXTERNAL_OUTPUT_LABEL = /headphone|headset|earphone|airpod|buds|bluetooth|耳机|蓝牙|耳麦|usb|hdmi|displayport|外接|外置|音箱|音响/i
+
+function isVirtualOutput(device) {
+  const id = device && device.deviceId
+  return !id || id === 'default' || id === 'communications'
+}
+
+function collectOutputs(devices) {
+  return (devices || []).filter(d => d && d.kind === 'audiooutput' && !isVirtualOutput(d))
+}
+
+/**
+ * 注册网页版「外接音频输出被拔掉」监听，返回卸载函数。
+ * 浏览器不给设备名权限时 deviceId 也可能为空，此时该兜底自动失效（不会误暂停），
+ * 但桌面 Chrome / Edge 在拔出耳机时通常会触发 devicechange，能覆盖主要场景。
+ * @param {() => void} handler 检测到断开时调用（由 PlayerBar 执行暂停）
+ */
+export function watchWebAudioOutputDisconnect(handler) {
+  // App 内交给原生处理：避免 WebView 的 devicechange 与原生命令重复派发、
+  // 也避免 WebView 里设备列表不全造成误暂停。
+  // 用「是否原生平台」判断而非插件是否就绪：冷启动时插件可能尚未注册完。
+  const cap = typeof window !== 'undefined' ? window.Capacitor : null
+  const nativePlatform = !!(cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform())
+  if (nativePlatform || isNativeApp() || typeof navigator === 'undefined') return () => {}
+  const md = navigator.mediaDevices
+  if (!md || typeof md.enumerateDevices !== 'function'
+      || typeof md.addEventListener !== 'function') return () => {}
+
+  let baseline = null
+  let disposed = false
+  let checkTimer = null
+
+  async function snapshot() {
+    const outputs = collectOutputs(await md.enumerateDevices())
+    const externalIds = new Set()
+    let hasLabel = false
+    for (const d of outputs) {
+      const label = (d.label || '').trim()
+      if (label) hasLabel = true
+      if (label && EXTERNAL_OUTPUT_LABEL.test(label)) externalIds.add(d.deviceId)
+    }
+    return {
+      ids: new Set(outputs.map(d => d.deviceId)),
+      externalIds,
+      hasLabel,
+      count: outputs.length
+    }
+  }
+
+  function onDeviceChange() {
+    if (disposed) return
+    clearTimeout(checkTimer)
+    // 去抖：蓝牙断开常伴随默认设备切换，devicechange 会连续触发多次
+    checkTimer = setTimeout(async () => {
+      if (disposed) return
+      let current
+      try {
+        current = await snapshot()
+      } catch {
+        return // 枚举失败（无权限/非安全上下文）：不猜测，保持现状
+      }
+      if (disposed) return
+      if (!baseline) {
+        baseline = current
+        return
+      }
+      let disconnected = false
+      if (baseline.hasLabel && current.hasLabel) {
+        // 明确识别到某个外接输出被移除，且现在没有任何外接输出了
+        const removedExternal = [...baseline.externalIds].some(id => !current.ids.has(id))
+        disconnected = removedExternal && current.externalIds.size === 0
+      } else if (!baseline.hasLabel && !current.hasLabel) {
+        // 无设备名：退化为「具体输出设备减少且只剩内置扬声器一个」
+        const removed = [...baseline.ids].some(id => !current.ids.has(id))
+        disconnected = removed && current.count <= 1
+      }
+      baseline = current
+      if (disconnected) {
+        try { handler() } catch { /* 兜底回调异常不影响页面 */ }
+      }
+    }, 250)
+  }
+
+  // 首次枚举只建立基线：注册时不能把「当前本来就没插耳机」当成刚断开
+  snapshot().then(s => { if (!disposed) baseline = s }).catch(() => {})
+  md.addEventListener('devicechange', onDeviceChange)
+
+  return () => {
+    disposed = true
+    clearTimeout(checkTimer)
+    md.removeEventListener('devicechange', onDeviceChange)
+  }
 }

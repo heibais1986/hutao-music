@@ -1,8 +1,12 @@
 package com.hutao.music;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Build;
@@ -45,6 +49,27 @@ public class MusicControlPlugin extends Plugin {
     private boolean playbackActive = false;
     private boolean audioFocusGranted = false;
     private boolean audioFocusDelayed = false;
+
+    // ===== 耳机/蓝牙断开时暂停播放 =====
+    // 为什么必须在原生侧识别：音频真正在 WebView 的 Audio() 里，Chromium 对
+    // ACTION_AUDIO_BECOMING_NOISY 的处理在部分 ROM/WebView 版本上并不可靠；更关键的是
+    // 前端 PlayerBar.onAudioPause 会把「任何媒体 pause 事件」都当成「被其他应用临时打断」
+    // 并自动续播（原生还有 5 秒静默看门狗），于是拔掉耳机后音乐稍停又从扬声器放出来。
+    // 这里从系统侧明确识别「输出设备断开」，派发专用命令让网页走用户主动暂停路径，
+    // 同时锁存一个短暂的续播抑制，堵住命令到达前的竞态窗口。
+    private static final long HEADSET_DEBOUNCE_MS = 800;          // 同一轮断开三条信号只处理一次
+    private static final long HEADSET_RESUME_GUARD_MS = 15000;    // 抑制兜底时长，网页确认后立即解除
+    private static final long HEADSET_DEVICE_CHECK_DELAY_MS = 400; // 设备列表抖动的去抖窗口
+
+    private BroadcastReceiver headsetReceiver;
+    private AudioDeviceCallback audioDeviceCallback;
+    private boolean headsetWatchRegistered = false;
+    private volatile long lastHeadsetPauseAt = 0;
+    private volatile long headsetGuardUntil = 0;
+    private volatile boolean headsetGuardPending = false;
+    // 设备移除后延迟复查：路由切换可能先移除再添加（蓝牙断开后切到有线耳机），
+    // 若复查时已重新接上外接设备就不该暂停
+    private final Runnable headsetDeviceCheckRunnable = this::checkExternalAudioSinkRemoved;
 
     // ===== 等待打断方结束的原生看门狗 =====
     // 为什么放原生：切到别的应用后 WebView 的 JS 定时器会被 Chromium 强力节流，
@@ -92,16 +117,180 @@ public class MusicControlPlugin extends Plugin {
     @Override
     public void load() {
         instance = this;
+        registerHeadsetDisconnectWatch();
     }
 
     @Override
     protected void handleOnDestroy() {
+        unregisterHeadsetDisconnectWatch();
         synchronized (this) {
             playbackActive = false;
             abandonAudioFocusLocked();
         }
         if (instance == this) instance = null;
         super.handleOnDestroy();
+    }
+
+    // ==================== 耳机 / 蓝牙断开 → 暂停 ====================
+
+    /**
+     * 注册「输出设备断开」监听：三条互补信号都是系统广播 / 系统回调，无需任何权限。
+     * 1) ACTION_AUDIO_BECOMING_NOISY：Android 官方约定的「音频即将从耳机/蓝牙切到外放」
+     *    广播，有线耳机拔出、蓝牙 A2DP 断连都会发；
+     * 2) ACTION_HEADSET_PLUG（state=0）：部分 ROM 只发有线插拔广播，作为有线耳机补充；
+     * 3) AudioDeviceCallback.onAudioDevicesRemoved：部分国产 ROM 蓝牙断开不发上面两个广播，
+     *    但音频输出设备列表一定会变化，用 API 23+ 的设备回调兜底。
+     */
+    private void registerHeadsetDisconnectWatch() {
+        if (headsetWatchRegistered) return;
+        Context ctx = getContext();
+        if (ctx == null) return;
+        ensureAudioManager();
+        try {
+            headsetReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context c, Intent intent) {
+                    // ACTION_HEADSET_PLUG 是 sticky 广播：注册瞬间会回投一次当前状态，
+                    // 未插耳机时为 state=0。不忽略会在「正用扬声器播放」时误暂停。
+                    if (isInitialStickyBroadcast()) return;
+                    String action = intent == null ? null : intent.getAction();
+                    if (AudioManager.ACTION_HEADSET_PLUG.equals(action)) {
+                        if (intent.getIntExtra("state", -1) == 0) pauseForHeadsetDisconnect();
+                    } else {
+                        // ACTION_AUDIO_BECOMING_NOISY
+                        pauseForHeadsetDisconnect();
+                    }
+                }
+            };
+            IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+            filter.addAction(AudioManager.ACTION_HEADSET_PLUG);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                // targetSdk 33+ 动态注册接收器需显式声明导出性；系统广播本身豁免，
+                // 显式声明可兼容各 ROM 的严格实现
+                ctx.registerReceiver(headsetReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                ctx.registerReceiver(headsetReceiver, filter);
+            }
+            headsetWatchRegistered = true;
+        } catch (Exception ignored) {
+            // 极少数 ROM 对动态注册有限制：失败时仍有下面的设备回调兜底
+        }
+
+        try {
+            if (audioManager != null) {
+                audioDeviceCallback = new AudioDeviceCallback() {
+                    @Override
+                    public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+                        if (!containsExternalAudioSink(removedDevices)) return;
+                        mainHandler.removeCallbacks(headsetDeviceCheckRunnable);
+                        mainHandler.postDelayed(headsetDeviceCheckRunnable, HEADSET_DEVICE_CHECK_DELAY_MS);
+                    }
+                };
+                audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler);
+            }
+        } catch (Exception ignored) {
+            // 个别 ROM 不支持设备回调：忽略，前面两条广播仍然有效
+        }
+    }
+
+    private void unregisterHeadsetDisconnectWatch() {
+        mainHandler.removeCallbacks(headsetDeviceCheckRunnable);
+        if (headsetWatchRegistered) {
+            try {
+                getContext().unregisterReceiver(headsetReceiver);
+            } catch (Exception ignored) {
+                // 重复注销 / 上下文已销毁
+            }
+            headsetWatchRegistered = false;
+        }
+        headsetReceiver = null;
+        if (audioManager != null && audioDeviceCallback != null) {
+            try {
+                audioManager.unregisterAudioDeviceCallback(audioDeviceCallback);
+            } catch (Exception ignored) {
+            }
+        }
+        audioDeviceCallback = null;
+    }
+
+    /** 输出设备列表里是否还有外接 sink（耳机/蓝牙/USB/HDMI）；内置扬声器不算 */
+    private static boolean containsExternalAudioSink(AudioDeviceInfo[] devices) {
+        if (devices == null) return false;
+        for (AudioDeviceInfo d : devices) {
+            if (d != null && isExternalOutputType(d.getType())) return true;
+        }
+        return false;
+    }
+
+    /** 只把「外接输出设备」视为摘掉耳机；TYPE_BUILTIN_SPEAKER / TYPE_TELEPHONY 不算 */
+    private static boolean isExternalOutputType(int type) {
+        switch (type) {
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET:      // 3  带麦耳机
+            case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:  // 4  耳机
+            case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:     // 7  蓝牙通话
+            case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:    // 8  蓝牙音乐
+            case AudioDeviceInfo.TYPE_HDMI:              // 9
+            case AudioDeviceInfo.TYPE_HDMI_ARC:          // 10
+            case AudioDeviceInfo.TYPE_USB_DEVICE:        // 11 USB 声卡
+            case AudioDeviceInfo.TYPE_USB_HEADSET:       // 22 USB 耳机
+            case AudioDeviceInfo.TYPE_BLE_HEADSET:       // BLE 耳机
+            case AudioDeviceInfo.TYPE_BLE_SPEAKER:       // BLE 音箱
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** 延迟复查：确认此刻系统里已经没有任何外接输出设备，才判定为「耳机断开」 */
+    private void checkExternalAudioSinkRemoved() {
+        if (audioManager == null) return;
+        try {
+            if (!containsExternalAudioSink(audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS))) {
+                pauseForHeadsetDisconnect();
+            }
+        } catch (Exception ignored) {
+            // 查询失败时不猜测，交给系统广播处理
+        }
+    }
+
+    /**
+     * 统一断开处理：
+     * 1) 去抖：三条信号常在同一轮断开里先后到达，只处理一次；
+     * 2) 停掉原生续播看门狗，并锁存一个「禁止自动续播」窗口：系统可能先暂停 WebView 媒体，
+     *    前端会立刻按「临时被打断」尝试续播，必须堵住命令到达前的竞态；
+     * 3) 派发 headsetDisconnect 给网页，由 PlayerBar 清掉续播意图并按用户主动暂停处理，
+     *    处理完调用 clearHeadsetPause 解除抑制（15 秒后也会自动兜底解除）。
+     */
+    private void pauseForHeadsetDisconnect() {
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastHeadsetPauseAt < HEADSET_DEBOUNCE_MS) return;
+        lastHeadsetPauseAt = now;
+        headsetGuardPending = true;
+        headsetGuardUntil = now + HEADSET_RESUME_GUARD_MS;
+        synchronized (this) {
+            stopResumeWatchLocked();
+        }
+        dispatchToWeb("headsetDisconnect");
+    }
+
+    private boolean isHeadsetResumeGuardActive() {
+        return headsetGuardPending && SystemClock.elapsedRealtime() < headsetGuardUntil;
+    }
+
+    /** 网页已按用户主动暂停处理完耳机断开，解除自动续播抑制 */
+    @PluginMethod
+    public void clearHeadsetPause(PluginCall call) {
+        headsetGuardPending = false;
+        call.resolve();
+    }
+
+    private void ensureAudioManager() {
+        if (audioManager == null) {
+            try {
+                audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     /**
@@ -191,10 +380,18 @@ public class MusicControlPlugin extends Plugin {
     @PluginMethod
     public void isOtherAppPlaying(PluginCall call) {
         try {
-            if (audioManager == null) {
-                audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+            // 耳机断开后的抑制窗口内一律视为「不宜续播」：这时系统里其实没有别的播放器，
+            // 若返回 false，前端会在网页暂停命令到达前立刻把音乐从扬声器放回来。
+            if (isHeadsetResumeGuardActive()) {
+                JSObject guard = new JSObject();
+                guard.put("playing", true);
+                call.resolve(guard);
+                return;
             }
-            boolean playing = audioManager.isMusicActive()
+            ensureAudioManager();
+            // 拿不到 AudioManager 时保守当作「仍有人在播」，宁可不自动续播也不抢声
+            boolean playing = audioManager == null
+                    || audioManager.isMusicActive()
                     || audioManager.getMode() != AudioManager.MODE_NORMAL;
             JSObject result = new JSObject();
             result.put("playing", playing);
@@ -215,9 +412,12 @@ public class MusicControlPlugin extends Plugin {
     @PluginMethod
     public void startResumeWatch(PluginCall call) {
         synchronized (this) {
-            if (audioManager == null) {
-                audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+            // 耳机断开后的抑制窗口内不启动续播看门狗，避免它在网页暂停命令到达前恢复播放
+            if (isHeadsetResumeGuardActive()) {
+                call.resolve();
+                return;
             }
+            ensureAudioManager();
             resumeWatchRunning = true;
             resumeWatchSilenceStart = 0;
             mainHandler.removeCallbacks(resumeWatchRunnable);
@@ -244,6 +444,11 @@ public class MusicControlPlugin extends Plugin {
     private void resumeWatchTick() {
         synchronized (this) {
             if (!resumeWatchRunning) return;
+            // 抑制窗口内看门狗立即收工：这一轮暂停是耳机断开，不是「等别人放完」
+            if (isHeadsetResumeGuardActive()) {
+                stopResumeWatchLocked();
+                return;
+            }
         }
         boolean otherPlaying;
         try {
@@ -362,7 +567,7 @@ public class MusicControlPlugin extends Plugin {
 
     /**
      * 原生 → JS：把通知按钮 / 锁屏 / 线控 / 音频焦点命令注入网页执行。
-     * @param cmd play | pause | playPause | next | prev | seek | audioFocusChange
+     * @param cmd play | pause | playPause | next | prev | seek | audioFocusChange | headsetDisconnect
      * @param arg 数字位置，或原生构造的 JSObject（只含布尔值，不拼接外部字符串）
      */
     public static void dispatchToWeb(String cmd, long arg) {
@@ -411,6 +616,7 @@ public class MusicControlPlugin extends Plugin {
             case "prev":
             case "seek":
             case "audioFocusChange":
+            case "headsetDisconnect":
                 return cmd;
             default:
                 return "noop";
