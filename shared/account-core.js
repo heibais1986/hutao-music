@@ -5,7 +5,12 @@
 
 const enc = new TextEncoder()
 
-export const PBKDF2_ITERATIONS = 120000
+// Cloudflare Workers 免费版每次请求 CPU 上限 10ms，超出返回 Error 1102（客户端看到 500）。
+// 实测 WebCrypto PBKDF2-SHA256 单次耗时：120000 次约 97ms、20000 次约 16ms、5000 次约 5ms。
+// 取 5000 次作为 Worker 与 Node 共用的统一值，为路由解析与 D1 操作留出余量。
+// 迭代次数随哈希一起存储（pbkdf2-sha256$<迭代>$<盐>$<派生值>），
+// 将来升级 Workers 付费版后可平滑调高，老账号按自身记录的迭代次数验证，不受影响。
+export const PBKDF2_ITERATIONS = 5000
 export const SALT_BYTES = 16
 export const KEY_BYTES = 32
 export const TOKEN_BYTES = 32
