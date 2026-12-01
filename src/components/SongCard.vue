@@ -9,6 +9,7 @@
         <span class="title">{{ song.title }}</span>
         <span v-if="song.vip" class="vip-badge">VIP</span>
         <span class="platform-tag" :style="{ background: platformColor + '20', color: platformColor }">{{ song.platform }}</span>
+        <span v-if="audioCached" class="cloud-badge" title="已固化到服务器，源链接失效也能播放和下载">云端</span>
       </div>
       <div class="artist">{{ song.artist }}</div>
       <!-- 可选附加说明行：猜你想听的推荐理由（"因为你听过《xxx》"）等场景使用 -->
@@ -47,6 +48,7 @@
 import { ref, computed, watch } from 'vue'
 import { getFavorites, addFavorite, removeFavorite, isDownloaded } from '../utils/storage'
 import { downloadSongToLocal } from '../utils/localMusic'
+import { ensureAudioCached, cloudAudioFor, audioCacheVersion } from '../services/audioCache'
 import { platformColors } from '../data/platforms'
 import { usePlayerStore } from '../stores/player'
 
@@ -66,6 +68,12 @@ const props = defineProps({
 const emit = defineEmits(['play', 'add', 'fav-changed'])
 
 const isFav = ref(false)
+// 云端副本状态：收藏列表里的歌曲带 cloudAudio 时显示「云端」徽标
+const audioCached = ref(!!cloudAudioFor(props.song))
+// 副本是异步写进 IndexedDB 的，页面里的 song 引用不会自动变；订阅版本号让徽标及时更新
+watch([() => props.song?.cloudAudio, audioCacheVersion], () => {
+  audioCached.value = !!cloudAudioFor(props.song)
+})
 const platformColor = platformColors[props.song.platform] || '#ec4141'
 const anim = ref('')
 let animTimer = null
@@ -92,8 +100,12 @@ async function toggleFav() {
   try {
     if (isFav.value) {
       await addFavorite(props.song)
+      // 收藏即刻把音频固化到服务器（趁源链接还有效），完成后显示「云端」徽标。
+      // 后台扫描也会兜底补传，队列按 歌曲id+音质 去重，不会重复下载。
+      ensureAudioCached(props.song).then(m => { if (m) audioCached.value = true }).catch(() => {})
     } else {
       await removeFavorite(props.song.id)
+      audioCached.value = false
     }
     // 通知父组件（如"我的喜欢"列表）刷新收藏数据
     emit('fav-changed')
@@ -140,6 +152,18 @@ async function onDownload() {
 </script>
 
 <style scoped>
+/* 云端副本徽标：与平台标签同排，提示该收藏已不依赖第三方直链 */
+.cloud-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: #38bdf8;
+  background: rgba(56, 189, 248, .14);
+  border: 1px solid rgba(56, 189, 248, .28);
+}
+
 /* 歌曲行：左侧排名/封面 + 中部信息 + 右侧时长/操作，hover 时整行浅色底 */
 .song-card {
   display: flex;

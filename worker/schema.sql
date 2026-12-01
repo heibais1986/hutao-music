@@ -39,3 +39,57 @@ CREATE TABLE IF NOT EXISTS lx_source (
   fetched_at INTEGER NOT NULL,
   status     TEXT NOT NULL
 );
+
+-- ===== 账号体系与云端收藏（注册登录 / 换设备同步）=====
+-- 部署前需对线上 D1 执行一次本文件（全部为 CREATE IF NOT EXISTS，可重复执行）：
+--   npx wrangler d1 execute hutao-music --remote --file=worker/schema.sql
+
+-- 用户表：只存用户名与 PBKDF2 派生值，不存明文密码、邮箱或手机号
+CREATE TABLE IF NOT EXISTS users (
+  id            TEXT PRIMARY KEY,
+  username      TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  created_at    TEXT NOT NULL
+);
+
+-- 会话表：只存 token 的 SHA-256，token 明文仅在客户端持有
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id);
+
+-- 收藏表：每用户每首歌一行。删除以墓碑 deleted=1 保留，避免换设备后复活。
+-- ts 为最后变更毫秒时间戳，服务端按 LWW 规则合并多设备上传。
+CREATE TABLE IF NOT EXISTS favorites (
+  user_id   TEXT NOT NULL,
+  song_id   TEXT NOT NULL,
+  song_json TEXT NOT NULL DEFAULT '',
+  ts        INTEGER NOT NULL,
+  deleted   INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, song_id)
+);
+CREATE INDEX IF NOT EXISTS idx_favorites_user_ts ON favorites (user_id, ts DESC);
+
+-- ===== 收藏歌曲的云端音频副本 =====
+-- 用户收藏时由服务端代抓一份音频写入 R2，之后播放/下载都走这份副本，
+-- 不再依赖会过期的第三方直链。按 (user_id, song_id, quality) 唯一去重：
+-- 同一账号换设备、或重复收藏同一首歌，都复用同一份副本。
+CREATE TABLE IF NOT EXISTS audio_files (
+  audio_key    TEXT PRIMARY KEY,
+  user_id      TEXT NOT NULL,
+  song_id      TEXT NOT NULL,
+  platform     TEXT NOT NULL DEFAULT '',
+  quality      TEXT NOT NULL DEFAULT 'standard',
+  title        TEXT NOT NULL DEFAULT '',
+  artist       TEXT NOT NULL DEFAULT '',
+  file_name    TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  r2_key       TEXT NOT NULL,
+  size         INTEGER NOT NULL,
+  created_at   TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_audio_user_song_q ON audio_files (user_id, song_id, quality);
+CREATE INDEX IF NOT EXISTS idx_audio_user ON audio_files (user_id);

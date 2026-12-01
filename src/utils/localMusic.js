@@ -4,6 +4,7 @@
 import { Capacitor } from '@capacitor/core'
 import { Filesystem, Directory } from '@capacitor/filesystem'
 import { getSongUrl, toAbsolute } from '../services/api'
+import { cloudAudioFor, cloudAudioUrl } from '../services/audioCache'
 import {
   addDownloadRecord, addDownloadRecordWithBlob, getDownloadRecord, removeDownloadRecord
 } from './storage'
@@ -33,8 +34,11 @@ function extFromType(type) {
   return '.mp3'
 }
 
-// 取音频源地址：自带直链（抖音/汽水）直接用；其余向后端取址，直链优先、同源代理兜底
+// 取音频源地址：已收藏并固化到服务器的歌曲优先用副本（源链接失效也能下载）；
+// 其余走自带直链或向后端取址，直链优先、同源代理兜底
 async function resolveAudioSource(song, quality) {
+  const cloud = cloudAudioFor(song, quality || 'standard')
+  if (cloud) return { url: cloudAudioUrl(cloud), fallback: '' }
   const embedded = toAbsolute(song.audioUrl || song.sourceUrl || '')
   if (embedded) return { url: embedded, fallback: '' }
   const res = await getSongUrl(song, quality || 'standard')

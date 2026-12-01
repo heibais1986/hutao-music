@@ -134,7 +134,7 @@
           <span class="eyebrow">MY MUSIC</span>
           <h2 class="section-title">我的音乐</h2>
         </div>
-        <span class="library-tip">收藏与播放记录仅保存在本机</span>
+        <span class="library-tip">登录后收藏自动固化到云端，换设备不丢、源链接失效也能播</span>
       </div>
 
       <div class="library-panel">

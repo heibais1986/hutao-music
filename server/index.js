@@ -7,6 +7,8 @@ import { Readable } from 'stream'
 import chartsRouter from './routes/charts.js'
 import searchRouter from './routes/search.js'
 import songRouter from './routes/song.js'
+import accountRouter from './routes/account.js'
+import audioRouter from './routes/audio.js'
 import accessLogger from './access-log.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -27,6 +29,10 @@ app.use(accessLogger)
 app.use('/api/charts', chartsRouter)
 app.use('/api/search', searchRouter)
 app.use('/api/song', songRouter)
+// 账号与云端收藏：/api/auth/* 与 /api/favorites（未匹配的路径由 router 放行给后续中间件）
+app.use('/api', accountRouter)
+// 收藏歌曲云端音频副本：/api/audio/cache|status|:key
+app.use('/api', audioRouter)
 
 app.get('/api/proxy/image', async (req, res) => {
   const { url } = req.query

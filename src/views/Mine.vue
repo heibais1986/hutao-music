@@ -30,6 +30,32 @@
       </div>
     </section>
 
+    <!-- 账号卡片：登录后收藏同步到服务器，换设备不丢；不登录则完全保持本地行为 -->
+    <section class="account-card">
+      <div class="account-avatar">{{ account.isLoggedIn ? account.user.username.slice(0, 1).toUpperCase() : '♫' }}</div>
+      <div class="account-info">
+        <div class="account-name">{{ account.isLoggedIn ? account.user.username : '未登录' }}</div>
+        <div class="account-sub">{{ accountStatusText }}</div>
+        <div v-if="account.isLoggedIn" class="account-audio">
+          <span>云端音频 {{ audioCacheStatus.count }} 首 · {{ formatSize(audioCacheStatus.bytes) }}</span>
+          <button class="audio-refresh-btn" :disabled="audioCachePending > 0" @click="recachePending">
+            {{ audioCachePending > 0 ? `固化中 ${audioCachePending}` : '补传未完成' }}
+          </button>
+        </div>
+      </div>
+      <div class="account-actions">
+        <template v-if="!account.isLoggedIn">
+          <button class="account-btn primary" @click="showAuth = true">登录 / 注册</button>
+        </template>
+        <template v-else>
+          <button class="account-btn" :disabled="account.syncing" @click="manualSync">{{ account.syncing ? '同步中…' : '立即同步' }}</button>
+          <button class="account-btn ghost" @click="doLogout">退出</button>
+        </template>
+      </div>
+    </section>
+
+    <AuthDialog v-model="showAuth" @success="onAuthSuccess" />
+
     <div class="mine-panel">
       <!-- 本地音乐 / 我的收藏 分区切换 -->
       <div class="mine-tabs">
@@ -159,10 +185,40 @@ import { getDownloads, getFavorites } from '../utils/storage'
 import { deleteLocalSong, formatSize, isNativeApp } from '../utils/localMusic'
 import { platformColors } from '../data/platforms'
 import SongCard from '../components/SongCard.vue'
+import AuthDialog from '../components/AuthDialog.vue'
+import { useAccountStore } from '../stores/account'
+import { syncNow } from '../services/favoriteSync'
+import { audioCacheStatus, audioCachePending, ensurePendingAudioCaches, refreshAudioCacheStatus } from '../services/audioCache'
 
 const route = useRoute()
 const router = useRouter()
 const store = usePlayerStore()
+const account = useAccountStore()
+const showAuth = ref(false)
+
+// 账号卡片状态文案：优先展示同步中/错误，其次最近同步时间
+const accountStatusText = computed(() => {
+  if (!account.isLoggedIn) return '登录后收藏自动同步到云端，换设备不丢'
+  if (account.syncing) return '正在同步收藏…'
+  if (account.error) return account.error
+  if (account.lastSyncedAt) {
+    const d = new Date(account.lastSyncedAt)
+    const hh = String(d.getHours()).padStart(2, '0')
+    const mm = String(d.getMinutes()).padStart(2, '0')
+    return `收藏已同步 · ${hh}:${mm}`
+  }
+  return '收藏同步已开启'
+})
+
+async function manualSync() { await syncNow() }
+function onAuthSuccess() { refreshFavorites(); refreshAudioCacheStatus() }
+async function doLogout() { await account.doLogout(); refreshAudioCacheStatus(); refreshFavorites() }
+
+// 手动补齐尚未固化的收藏音频（源链接此前失效、离线期间收藏等场景）
+async function recachePending() {
+  await ensurePendingAudioCaches()
+  await refreshAudioCacheStatus()
+}
 
 // 分区：local 本地音乐 / favorites 我的收藏；?tab=favorites 可直达收藏
 const tab = ref(route.query.tab === 'favorites' ? 'favorites' : 'local')
@@ -193,6 +249,7 @@ async function refreshFavorites() {
 onMounted(() => {
   refreshDownloads()
   refreshFavorites()
+  refreshAudioCacheStatus()
 })
 
 // 任意入口下载/删除、收藏变动后同步本页
@@ -896,5 +953,86 @@ async function doDelete(rec) {
     width: 28px;
     height: 28px;
   }
+}
+
+/* ===== 账号卡片：登录 / 注册入口与云端收藏同步状态 ===== */
+.account-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 18px 0 4px;
+  padding: 16px 18px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 16px;
+}
+
+.account-avatar {
+  flex: 0 0 46px;
+  height: 46px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  font-weight: 800;
+  color: #fff;
+  background: var(--gradient-accent);
+}
+
+.account-info { flex: 1; min-width: 0; }
+.account-name { font-size: 15px; font-weight: 800; color: var(--text-primary); }
+
+/* 云端音频副本统计与手动补传 */
+.account-audio {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.audio-refresh-btn {
+  padding: 2px 9px;
+  border-radius: 10px;
+  font-size: 11px;
+  color: var(--accent-light);
+  background: transparent;
+  border: 1px solid var(--border-color);
+  cursor: pointer;
+  transition: opacity .2s;
+}
+.audio-refresh-btn:hover:not(:disabled) { opacity: .75; }
+.audio-refresh-btn:disabled { opacity: .55; cursor: default; }
+.account-sub {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.account-btn {
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  transition: opacity 0.2s, background 0.2s;
+}
+.account-btn:hover { background: var(--bg-hover); }
+.account-btn:disabled { opacity: 0.55; }
+.account-btn.primary { color: #fff; border-color: transparent; background: var(--gradient-accent); }
+.account-btn.ghost { background: transparent; }
+
+@media (max-width: 767px) {
+  .account-card { flex-wrap: wrap; padding: 14px; gap: 10px; }
+  .account-actions { width: 100%; }
+  .account-btn { flex: 1; }
 }
 </style>

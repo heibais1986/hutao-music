@@ -1,0 +1,164 @@
+// 账号与收藏同步的同构核心：Cloudflare Workers / Node 20+ / 浏览器三端共用。
+// 只依赖 Web Crypto（globalThis.crypto）与纯函数，保证三端的密码哈希、输入校验
+// 和收藏合并规则完全一致，避免「在一个端注册、另一个端登不上」或合并结果分歧。
+// 注意：模块顶层不得调用 crypto.subtle，保证非安全上下文的 WebView 也能安全导入。
+
+const enc = new TextEncoder()
+
+export const PBKDF2_ITERATIONS = 120000
+export const SALT_BYTES = 16
+export const KEY_BYTES = 32
+export const TOKEN_BYTES = 32
+export const USERNAME_MIN = 3
+export const USERNAME_MAX = 20
+export const PASSWORD_MIN = 6
+export const PASSWORD_MAX = 64
+export const MAX_FAVORITES = 999
+export const MAX_SONG_JSON = 8192
+export const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000
+
+function bytesToHex(bytes) {
+  let s = ''
+  for (const b of bytes) s += b.toString(16).padStart(2, '0')
+  return s
+}
+
+function hexToBytes(hex) {
+  const out = new Uint8Array(hex.length / 2)
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  return out
+}
+
+// 常数时间比较，避免通过响应耗时逐字节推断哈希值
+function constantTimeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+
+export function randomHex(byteLen = TOKEN_BYTES) {
+  const bytes = new Uint8Array(byteLen)
+  globalThis.crypto.getRandomValues(bytes)
+  return bytesToHex(bytes)
+}
+
+export async function sha256Hex(text) {
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', enc.encode(text))
+  return bytesToHex(new Uint8Array(digest))
+}
+
+async function derivePassword(password, saltHex, iterations) {
+  const key = await globalThis.crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits'])
+  const bits = await globalThis.crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-256', salt: hexToBytes(saltHex), iterations },
+    key,
+    KEY_BYTES * 8
+  )
+  return bytesToHex(new Uint8Array(bits))
+}
+
+// 密码存储格式：pbkdf2-sha256$<迭代次数>$<盐 hex>$<派生值 hex>
+// 只存派生值与盐，绝不存明文密码；迭代次数写入值中，便于日后平滑升级算法。
+export async function hashPassword(password) {
+  const salt = randomHex(SALT_BYTES)
+  const hash = await derivePassword(password, salt, PBKDF2_ITERATIONS)
+  return `pbkdf2-sha256$${PBKDF2_ITERATIONS}$${salt}$${hash}`
+}
+
+export async function verifyPassword(password, stored) {
+  try {
+    const parts = String(stored || '').split('$')
+    if (parts.length !== 4 || parts[0] !== 'pbkdf2-sha256') return false
+    const iterations = Number(parts[1])
+    if (!Number.isInteger(iterations) || iterations < 1000 || iterations > 1000000) return false
+    if (!/^[0-9a-f]+$/.test(parts[2]) || !/^[0-9a-f]+$/.test(parts[3])) return false
+    if (parts[2].length !== SALT_BYTES * 2 || parts[3].length !== KEY_BYTES * 2) return false
+    const actual = await derivePassword(String(password), parts[2], iterations)
+    return constantTimeEqual(actual, parts[3])
+  } catch {
+    return false
+  }
+}
+
+export function normalizeUsername(name) {
+  return String(name ?? '').trim()
+}
+
+export function validateUsername(name) {
+  const n = normalizeUsername(name)
+  if (n.length < USERNAME_MIN || n.length > USERNAME_MAX) return `用户名需 ${USERNAME_MIN}–${USERNAME_MAX} 个字符`
+  // 显式码点白名单：数字、大小写字母、下划线、CJK 统一表意文字（U+4E00–U+9FA5）。
+  // 用码点判定而非正则转义，避免不同打包器对 Unicode 转义的处理差异。
+  for (const ch of n) {
+    const code = ch.codePointAt(0)
+    const allowed = (code >= 48 && code <= 57)
+      || (code >= 65 && code <= 90)
+      || (code >= 97 && code <= 122)
+      || code === 95
+      || (code >= 0x4e00 && code <= 0x9fa5)
+    if (!allowed) return '用户名只能包含中文、字母、数字和下划线'
+  }
+  return null
+}
+
+export function validatePassword(password) {
+  const p = String(password ?? '')
+  if (p.length < PASSWORD_MIN || p.length > PASSWORD_MAX) return `密码需 ${PASSWORD_MIN}–${PASSWORD_MAX} 个字符`
+  return null
+}
+
+// 收藏记录规范化为 { id, song|null, ts, deleted }：
+// 只保留必要字段、限制单条歌曲元数据长度，防止畸形或超大 payload 入库。
+export function sanitizeRecord(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const id = raw.id == null ? '' : String(raw.id)
+  if (!id || id.length > 200) return null
+  const ts = Number(raw.ts)
+  if (!Number.isFinite(ts) || ts <= 0) return null
+  const deleted = raw.deleted === true
+  let song = null
+  if (!deleted) {
+    if (!raw.song || typeof raw.song !== 'object') return null
+    try {
+      const json = JSON.stringify(raw.song)
+      if (!json || json.length > MAX_SONG_JSON) return null
+      song = JSON.parse(json)
+    } catch { return null }
+  }
+  return { id, song, ts: Math.floor(ts), deleted }
+}
+
+export function sanitizeRecords(list) {
+  if (!Array.isArray(list)) return []
+  const out = []
+  const seen = new Set()
+  for (const raw of list) {
+    const r = sanitizeRecord(raw)
+    if (!r || seen.has(r.id)) continue
+    seen.add(r.id)
+    out.push(r)
+  }
+  return out
+}
+
+// LWW（后写获胜）合并：同一 id 取 ts 较大的记录，ts 相同以 b 为准。
+// 删除以墓碑 deleted:true 参与合并，因此换设备时已取消收藏的歌曲不会复活，
+// 多设备并发上传也不会互相覆盖成旧状态。
+export function mergeRecords(a, b) {
+  const map = new Map()
+  for (const r of sanitizeRecords(a)) map.set(r.id, r)
+  for (const r of sanitizeRecords(b)) {
+    const prev = map.get(r.id)
+    if (!prev || r.ts >= prev.ts) map.set(r.id, r)
+  }
+  return [...map.values()].sort((x, y) => y.ts - x.ts).slice(0, MAX_FAVORITES)
+}
+
+// 从记录中取出界面要渲染的歌曲列表（过滤墓碑，按加入时间倒序）
+export function visibleSongs(records) {
+  return sanitizeRecords(records)
+    .filter(r => !r.deleted && r.song)
+    .sort((a, b) => b.ts - a.ts)
+    .map(r => r.song)
+}

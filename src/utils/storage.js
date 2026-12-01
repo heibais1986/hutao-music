@@ -1,6 +1,8 @@
 // 存储工具：收藏与最近播放改用 IndexedDB 持久化（上限 999 条，超出删除最早加入的一条），
 // 其余偏好（播放列表/音量/搜索/桌面歌词）仍存 localStorage。
 // 全部收藏/历史 API 改为异步（返回 Promise）。
+// 云端收藏同步：收藏记录带 ts 与 deleted 墓碑，与服务端共用 shared/account-core.js 的 LWW 合并规则。
+import { mergeRecords, visibleSongs } from '../../shared/account-core.js'
 
 const KEYS = {
   RECENT_PLAYS: 'musichub_recent',
@@ -89,6 +91,15 @@ function putRecords(storeName, records) {
   })
 }
 
+// 整体替换某个 store 的全部记录（先清空再写入）。
+// 收藏同步需要它：合并后的列表可能比原列表短，只 put 会留下已删除的旧记录。
+function replaceRecords(storeName, records) {
+  return withStore(storeName, 'readwrite', (store) => {
+    store.clear()
+    for (const r of records) store.put(r)
+  })
+}
+
 function deleteRecord(storeName, id) {
   return withStore(storeName, 'readwrite', (store) => {
     store.delete(id)
@@ -166,21 +177,87 @@ async function touchRecent(song) {
 }
 
 // ---------- 收藏 ----------
+// 记录结构：{ id, song, ts, deleted? }
+// deleted=true 为删除墓碑：取消收藏时保留一条墓碑而不是物理删除，
+// 这样换设备合并时「已取消的收藏」不会因另一台设备的旧记录而复活。
+// 多个订阅者：云端收藏同步与云端音频固化各自注册，互不覆盖。
+const favoriteChangeHooks = new Set()
+
+// 兼容既有单订阅者写法（favoriteSync 用），实际按多订阅者注册并返回注销函数
+export function setFavoriteChangeHook(fn) {
+  return addFavoriteChangeHook(fn)
+}
+
+export function addFavoriteChangeHook(fn) {
+  if (typeof fn !== 'function') return () => {}
+  favoriteChangeHooks.add(fn)
+  return () => { favoriteChangeHooks.delete(fn) }
+}
+
+function notifyFavoriteChange() {
+  for (const hook of favoriteChangeHooks) {
+    try { hook() } catch { /* 单个订阅者失败不影响本地收藏与其余订阅者 */ }
+  }
+}
+
+// 读取全部收藏记录（含墓碑），供云端同步使用
+export async function getFavoriteRecords() {
+  await ensureMigrated()
+  return getAllRecords(STORE_FAVORITES)
+}
+
+// 与远端记录做 LWW 合并并整体替换本地 store，返回合并后的全量记录
+export async function mergeFavoriteRecords(remoteRecords) {
+  await ensureMigrated()
+  const local = await getAllRecords(STORE_FAVORITES)
+  const merged = mergeRecords(local, remoteRecords)
+  await replaceRecords(STORE_FAVORITES, merged)
+  return merged
+}
+
+// 界面使用的歌曲列表：过滤墓碑，按加入时间倒序
 export async function getFavorites() {
-  return getSongList(STORE_FAVORITES)
+  return visibleSongs(await getFavoriteRecords())
 }
 
 export async function addFavorite(song) {
-  await addSongRecord(STORE_FAVORITES, song)
+  await ensureMigrated()
+  if (!song || song.id == null) return
+  const records = (await getAllRecords(STORE_FAVORITES)).filter(r => r.id !== song.id)
+  records.push({ id: song.id, song: toPlain(song), ts: Date.now(), deleted: false })
+  const kept = records.sort((a, b) => b.ts - a.ts).slice(0, MAX_ITEMS)
+  await replaceRecords(STORE_FAVORITES, kept)
+  notifyFavoriteChange()
 }
 
 export async function removeFavorite(songId) {
-  await deleteRecord(STORE_FAVORITES, songId)
+  await ensureMigrated()
+  const records = await getAllRecords(STORE_FAVORITES)
+  const idx = records.findIndex(r => r.id === songId)
+  if (idx === -1) return
+  records[idx] = { id: records[idx].id, song: records[idx].song || null, ts: Date.now(), deleted: true }
+  await replaceRecords(STORE_FAVORITES, records)
+  notifyFavoriteChange()
 }
 
 export async function isFavorite(songId) {
   const records = await getAllRecords(STORE_FAVORITES)
-  return records.some(r => r.id === songId)
+  return records.some(r => r.id === songId && !r.deleted)
+}
+
+// 音频固化完成后把服务器副本信息写回收藏记录（不改 ts，避免影响 LWW 排序）。
+// cloudAudio 会随收藏同步带到云端，换设备登录后无需重新解析源链接即可直接播放。
+export async function updateFavoriteSongAudio(songId, cloudAudio) {
+  await ensureMigrated()
+  if (songId == null || !cloudAudio || !cloudAudio.key || !cloudAudio.url) return false
+  const records = await getAllRecords(STORE_FAVORITES)
+  const idx = records.findIndex(r => r.id === songId)
+  if (idx === -1 || records[idx].deleted || !records[idx].song) return false
+  const song = { ...toPlain(records[idx].song), cloudAudio: toPlain(cloudAudio) }
+  records[idx] = { ...records[idx], song }
+  await replaceRecords(STORE_FAVORITES, records)
+  notifyFavoriteChange()
+  return true
 }
 
 // ---------- 最近播放 ----------

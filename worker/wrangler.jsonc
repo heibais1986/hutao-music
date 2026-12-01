@@ -32,7 +32,9 @@
     "run_worker_first": ["/api/*", "/downloads/*"]
   },
 
-  // R2 存储桶：存放 APK 安装包与 version.json（对应 Node 版的 server/downloads 目录）
+  // R2 存储桶：存放 APK 安装包/version.json（对应 Node 版 server/downloads 目录），
+  // 以及用户收藏歌曲的音频副本（键前缀 audio/<随机 32 hex>，元数据在 D1 audio_files 表）。
+  // 两类对象共用一个桶，避免新增绑定与建桶步骤；/api/audio/:key 只按 D1 登记精确读取。
   // bucket_name 首次部署前执行 `npx wrangler r2 bucket create hutao-music-downloads` 创建；
   // 本地 wrangler dev 会自动模拟，无需提前创建
   "r2_buckets": [

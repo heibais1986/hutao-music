@@ -199,6 +199,7 @@ import { getFavorites, addFavorite, removeFavorite } from '../utils/storage'
 import { getSongUrl, getLyrics } from '../services/api'
 import { toAbsolute } from '../services/api'
 import { downloadSongToLocal, resolveLocalPlayUrl } from '../utils/localMusic'
+import { cloudAudioFor, cloudAudioUrl, ensureAudioCached } from '../services/audioCache'
 import { initAudioGraph, enableSpectrumGraph, setGraphVolume, resumeAudio, setSpectrumActive, registerCanvas, isGraphActive } from '../utils/spectrum'
 import { nativeUpdateState, nativeSetPlaybackActive, nativeIsOtherAppPlaying, nativeStartResumeWatch, nativeStopResumeWatch, registerNativeMediaCommands, unregisterNativeMediaCommands, isNativeApp, nativeClearHeadsetPause, watchWebAudioOutputDisconnect } from '../utils/nativeMedia'
 import Playlist from './Playlist.vue'
@@ -458,6 +459,8 @@ function showPlayFailed() {
 let fallbackProxyUrl = ''
 // 回退地址所属的切歌世代：换歌后旧直链的报错不得触发新歌曲的回退/跳过
 let fallbackSeq = 0
+// 当前播放用的是服务器副本：副本读取失败时先退回原解析链重播，而不是直接跳下一首
+let cloudRetryPending = false
 
 // 给 https 直链生成代理回退地址（与后端 /api/proxy/audio 包装逻辑一致）；非 https 返回空
 function toProxyFallback(u) {
@@ -472,6 +475,17 @@ function onAudioError() {
   const code = audio.error ? audio.error.code : 0
   // 0=无错误 1=主动 abort（切歌拆台 removeAttribute+load 触发），均忽略
   if (code === 1 || code === 0) return
+  if (cloudRetryPending) {
+    cloudRetryPending = false
+    const song = store.currentSong
+    if (song) {
+      // 副本不可用（对象被清理/后端切换）：按原解析链重播，并强制重新固化一份副本
+      const t = store.currentTime
+      loadSong(song, { resumeTime: t, autoplay: true, forceRefresh: true })
+      ensureAudioCached(song, quality.value, true)
+      return
+    }
+  }
   if (!fallbackProxyUrl) {
     showPlayFailed()
     return
@@ -1079,6 +1093,7 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
   }
   fallbackProxyUrl = ''
   fallbackSeq = 0
+  cloudRetryPending = false
   store.currentTime = resumeTime
   store.duration = 0
   if (!song) {
@@ -1110,9 +1125,18 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
     availableQualities.value = ['standard']
   } else {
     const embedded = toAbsolute(song.audioUrl || song.sourceUrl || '')
+    const cloud = cloudAudioFor(song, quality.value)
 
-    // 恢复/重试时优先重新取址；正常切歌若歌曲自带直链则沿用，保持秒开。
-    if (forceRefresh || !embedded) {
+    if (cloud && !forceRefresh) {
+      // 已固化到服务器：直接加载副本，不再解析会失效的第三方直链。
+      // 播放、拖动进度（Range）、下载都由这份副本承担。
+      url = cloudAudioUrl(cloud)
+      direct = ''
+      cloudRetryPending = true
+      // 副本只对应固化时的那一档音质，切换到其它档位会重新走解析链并按需再固化
+      availableQualities.value = [quality.value]
+    } else if (forceRefresh || !embedded) {
+      // 恢复/重试时优先重新取址；正常切歌若歌曲自带直链则沿用，保持秒开。
       const res = await getSongUrl(song, quality.value, true)
       if (seq !== loadSeq) return
       availableQualities.value = res.availableQualities || ['standard']
@@ -1139,7 +1163,7 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
     }
 
     // 预取缓存只在正常切歌且未命中自带直链时使用，并检查时效，过期则重新取址。
-    if (!url && !forceRefresh && nextUrlCache.id === song.id && nextUrlCache.url
+    if (!cloud && !url && !forceRefresh && nextUrlCache.id === song.id && nextUrlCache.url
         && Date.now() - nextUrlCache.cachedAt < NEXT_URL_TTL) {
       url = nextUrlCache.url
       direct = nextUrlCache.directUrl
@@ -1148,7 +1172,7 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
       nextUrlCache.directUrl = ''
       nextUrlCache.cachedAt = 0
     }
-    if (url && !direct && url.startsWith('https://') && !url.includes('/api/proxy/')) {
+    if (!cloud && url && !direct && url.startsWith('https://') && !url.includes('/api/proxy/')) {
       // 后端未提供 directUrl 但地址本身是 https 跨域直链：包装同源代理作回退。
       direct = url
       url = toProxyFallback(url)

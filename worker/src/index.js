@@ -29,6 +29,10 @@ import { searchWithThirdParty } from '../../server/services/hutao-search.js'
 import { resolveViaLxSource, getLxSourceStatus, getLxSourceScript, updateLxSource } from './lxSource.js'
 // 跨平台同曲换源：复用 Node 版 services，Worker 端 axios 垫片已由 wrangler alias 提供
 import { resolveViaSongBridge } from '../../server/services/songBridge.js'
+// 账号体系与云端收藏：D1 存储，路由契约与 Node 版 server/routes/account.js 一致
+import { registerAccountRoutes } from './account.js'
+// 收藏歌曲的云端音频副本：D1 元数据 + R2 对象，播放/下载不再依赖会失效的第三方直链
+import { registerAudioRoutes } from './audio.js'
 
 const app = new Hono()
 
@@ -40,6 +44,11 @@ app.get('/api/health', (c) => c.json({ status: 'ok', time: new Date().toISOStrin
 
 // 访问日志：只挂 /api/*（静态资源由平台层直接返回，本就不经过 Worker）
 app.use('/api/*', accessLogger())
+
+// 账号注册/登录与云端收藏同步（D1）
+registerAccountRoutes(app)
+// 收藏音频固化与读取（D1 + R2）：注册在业务路由之前，/api/audio/status 先于 /api/audio/:key
+registerAudioRoutes(app)
 
 // ==================== 排行榜 ====================
 const chartServices = {

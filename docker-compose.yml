@@ -11,3 +11,6 @@ services:
       - ./server/downloads:/app/server/downloads
       # 访问日志目录：宿主机直接查看，无需进容器
       - ./server/log:/app/server/log
+      # 账号、云端收藏与收藏音频副本（server/data/audio/）：必须挂载，
+      # 否则容器重建会丢失注册用户、收藏以及已固化的音频文件
+      - ./server/data:/app/server/data
