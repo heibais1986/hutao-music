@@ -201,7 +201,7 @@ import { toAbsolute } from '../services/api'
 import { downloadSongToLocal, resolveLocalPlayUrl } from '../utils/localMusic'
 import { cloudAudioFor, cloudAudioUrl, ensureAudioCached } from '../services/audioCache'
 import { initAudioGraph, enableSpectrumGraph, setGraphVolume, resumeAudio, setSpectrumActive, registerCanvas, isGraphActive } from '../utils/spectrum'
-import { nativeUpdateState, nativeSetPlaybackActive, nativeIsOtherAppPlaying, nativeStartResumeWatch, nativeStopResumeWatch, registerNativeMediaCommands, unregisterNativeMediaCommands, isNativeApp, nativeClearHeadsetPause, watchWebAudioOutputDisconnect } from '../utils/nativeMedia'
+import { nativeUpdateState, nativeSetPlaybackActive, nativeIsOtherAppPlaying, nativeStartResumeWatch, nativeStopResumeWatch, registerNativeMediaCommands, unregisterNativeMediaCommands, isNativeApp, nativeClearHeadsetPause, watchWebAudioOutputDisconnect, resolvePlayCommandTarget, isStartupPauseRecoverable } from '../utils/nativeMedia'
 import Playlist from './Playlist.vue'
 import AudioVisualizer from './AudioVisualizer.vue'
 
@@ -433,6 +433,12 @@ let nativeAudioFocusGranted = true
 let nativeFocusTransient = true
 // 焦点回调可能早于 Plugin Promise 返回：用序号丢弃过时的获焦结果，避免把已归还的焦点误置为 false
 let nativeFocusRequestSeq = 0
+// 通知栏/锁屏显式播放后的短窗口：原生插件与 WebView 里的 Chromium 是两个独立焦点
+// 客户端，起播瞬间的焦点交接可能让刚 play 的媒体立刻收到一次 pause。这里只允许
+// 一次「系统里没有其他应用在出声」的安全重试，不覆盖耳机断开、来电等真实暂停。
+let explicitPlayUntil = 0
+let explicitPlayRetried = false
+const EXPLICIT_PLAY_GUARD_MS = 1500
 const RESUME_RETRY_DELAYS = [600, 1400, 3000, 5000]
 const RESUME_MAX_ATTEMPTS = 10
 let unregisterMiniSpec = null
@@ -578,6 +584,9 @@ function registerMiniSpectrum() {
 function clearInterruptionResume() {
   resumeAfterInterruption = false
   resumeRetryAttempt = 0
+  // 用户主动暂停/切歌/失败收尾时，显式播放保护窗口一并失效
+  explicitPlayUntil = 0
+  explicitPlayRetried = false
   if (resumeRetryTimer) {
     clearTimeout(resumeRetryTimer)
     resumeRetryTimer = null
@@ -606,6 +615,56 @@ function pauseAudioInternally() {
   intentionalPausePending = true
   audio.pause()
   setTimeout(() => { intentionalPausePending = false }, 0)
+}
+
+// 媒体元素此刻是否真的在出声。通知栏按钮的图标来自推送状态，可能在焦点交接的
+// 几十毫秒内与 audio 元素不一致；播控命令必须以媒体真实状态为准，否则一次点击
+// 会被当成第二次切换，表现为「点播放响一下就停」。
+function isMediaPlaying() {
+  return !!(audio && audio.src && !audio.paused && !audio.ended && !audio.error)
+}
+
+// 处理通知栏/锁屏/线控的播放类命令：幂等，且无论 Pinia 标志如何都收敛到「播放」。
+function handleNativePlayCommand(cmd) {
+  if (!store.currentSong) return
+  const playing = isMediaPlaying()
+  // playPause 的语义由媒体真实状态决定，不能用 Pinia 标志判断——通知栏图标
+  // 与它可能在焦点交接期短暂错位（判定逻辑放在 nativeMedia 便于单测）。
+  const target = resolvePlayCommandTarget(cmd, playing)
+  if (!target) return
+  if (target === 'pause') {
+    if (store.isPlaying || playing) {
+      clearInterruptionResume()
+      if (store.isPlaying) store.togglePlay()
+      else {
+        pauseAudioInternally()
+        store.persistPlayback()
+      }
+    }
+    pushNativeState()
+    return
+  }
+  // play / playPause：已经在出声就不重复发起，避免重复申请焦点把 Chromium 顶掉
+  if (store.isPlaying && playing) {
+    pushNativeState()
+    return
+  }
+  clearInterruptionResume()
+  explicitPlayUntil = Date.now() + EXPLICIT_PLAY_GUARD_MS
+  explicitPlayRetried = false
+  if (!store.isPlaying) {
+    store.togglePlay()
+  } else {
+    // Pinia 认为在播但媒体已停（系统焦点交接导致）：重新发起，不翻转状态
+    const seq = loadSeq
+    playAudio().then(status => {
+      if (seq === loadSeq && status === 'failed' && store.currentSong) {
+        store.isPlaying = false
+        loadSong(store.currentSong, { resumeTime: store.currentTime, autoplay: true, forceRefresh: true })
+      }
+    })
+  }
+  pushNativeState()
 }
 
 // 所有发声入口统一先申请原生焦点；延迟获焦时只等待回调，绝不反复 play 抢占其他应用。
@@ -666,6 +725,30 @@ function onAudioPause() {
     intentionalPausePending = false
     return
   }
+  // 显式播放后极短时间内被暂停：先当作焦点交接处理，确认系统里没有别的播放器
+  // 或通话后无痕重试一次。耳机断开会先清掉保护窗口，不会被这里救回来。
+  const recoverable = () => isStartupPauseRecoverable({
+    now: Date.now(), until: explicitPlayUntil,
+    interruptionPending: resumeAfterInterruption, wantsPlay: store.isPlaying,
+    ended: !!audio.ended, error: !!audio.error, otherPlaying: false
+  })
+  if (!explicitPlayRetried && recoverable()) {
+    explicitPlayRetried = true
+    nativeIsOtherAppPlaying().then(other => {
+      if (!isStartupPauseRecoverable({
+        now: Date.now(), until: explicitPlayUntil,
+        interruptionPending: resumeAfterInterruption, wantsPlay: store.isPlaying,
+        ended: !!audio.ended, error: !!audio.error, otherPlaying: !!(other && other.playing)
+      })) return
+      explicitPlayUntil = 0
+      const seq = loadSeq
+      playAudio().then(status => {
+        if (seq === loadSeq && status === 'playing') pushNativeState()
+      })
+    })
+    return
+  }
+  explicitPlayUntil = 0
   // 媒体元素被系统暂停时 Pinia 可能仍为 true；以真实 pause 事件为准立即同步 UI 与通知
   if (!markPlaybackInterrupted()) return
   // 焦点回调可能先于 pause 事件到达；永久丢失时这里不能再建立续播意图。
@@ -801,8 +884,14 @@ function onNativeAudioFocusChange(change) {
     // （起播/续播瞬间 Chromium 会再申请一次焦点并把原生侧请求顶掉）。
     // 此时不能更新 transient 标记：否则下一条真实中断会被误判成永久丢失而放弃自动续播；
     // 也不能清续播意图，交给 onAudioPlay 的稳定计时器在确认播放成功后收尾。
-    const mediaPlaying = !!(audio && audio.src && !audio.paused && !audio.ended)
+    const mediaPlaying = isMediaPlaying()
     if (!mediaPlaying) {
+      // 起播保护窗口内的 LOSS 多半是原生与 Chromium 的焦点交接，不能据此判定
+      // 「永久失去焦点」——否则后续真实中断会被当成永久性而不再自动续播。
+      if (explicitPlayUntil && Date.now() < explicitPlayUntil) {
+        pushNativeState()
+        return
+      }
       nativeFocusTransient = transient
       if (!transient) clearInterruptionResume()
     }
@@ -1035,13 +1124,9 @@ function setupNativeMedia() {
     }
     switch (cmd) {
       case 'play':
-        if (!store.isPlaying) store.togglePlay()
-        break
       case 'pause':
-        if (store.isPlaying) store.togglePlay()
-        break
       case 'playPause':
-        store.togglePlay()
+        handleNativePlayCommand(cmd)
         break
       case 'next':
         store.playNext()

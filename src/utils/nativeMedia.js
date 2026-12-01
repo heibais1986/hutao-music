@@ -132,6 +132,38 @@ export function nativeClearHeadsetPause() {
 }
 
 /**
+ * 把通知栏播放类命令解析成明确的「播放 / 暂停」。
+ *
+ * playPause 必须以媒体元素真实状态为准，而不是 UI 标志：起播瞬间原生插件与
+ * Chromium 各自持有一份音频焦点，UI 标志可能领先或滞后媒体几十毫秒。若按
+ * UI 标志翻转，一次点击就会被当成第二次切换，表现为「点播放响一下就停」。
+ *
+ * @param {string} cmd play | pause | playPause
+ * @param {boolean} mediaPlaying 媒体元素此刻是否真的在出声
+ * @returns {'play'|'pause'|''} 非播放类命令返回空串
+ */
+export function resolvePlayCommandTarget(cmd, mediaPlaying) {
+  if (cmd === 'playPause') return mediaPlaying ? 'pause' : 'play'
+  if (cmd === 'play' || cmd === 'pause') return cmd
+  return ''
+}
+
+/**
+ * 显式播放后立刻收到 pause，是否应当做一次安全重试。
+ *
+ * 只对「刚由通知栏/锁屏发起的播放」生效，且必须先确认系统里没有其他应用在出声，
+ * 避免把真实来电、耳机断开或其他播放器的中断误救回来。每个保护窗口只重试一次。
+ */
+export function isStartupPauseRecoverable({
+  now, until, interruptionPending, wantsPlay, ended, error, otherPlaying
+}) {
+  if (!until || now >= until || interruptionPending) return false
+  if (!wantsPlay || ended || error) return false
+  if (otherPlaying) return false
+  return true
+}
+
+/**
  * 注册原生 → 网页的命令入口（通知按钮 / 锁屏 / 线控 / 音频焦点变化 / 耳机断开）。
  * @param {(cmd: string, arg: number|object) => void} handler
  */

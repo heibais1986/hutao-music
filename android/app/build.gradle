@@ -7,9 +7,10 @@ android {
         applicationId "com.hutao.music"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
+        // 1.6.1：修复注册接口线上 500；修复暂停后通知栏点播放「响一下就停」
         // 1.6.0：注册登录 + 云端收藏同步 + 收藏歌曲服务器音频副本（源链接失效也能播放/下载）
-        versionCode 30
-        versionName "1.6.0"
+        versionCode 31
+        versionName "1.6.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

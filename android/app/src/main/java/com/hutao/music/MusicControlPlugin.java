@@ -46,6 +46,14 @@ public class MusicControlPlugin extends Plugin {
     // 瞬时丢失保留请求，AUDIOFOCUS_GAIN 时再恢复；永久丢失立即放弃，避免抢走其他应用的声音。
     private AudioManager audioManager;
     private AudioFocusRequest audioFocusRequest;
+    // 焦点请求代次：Android 的音频焦点回调按「请求」投递，请求被 abandon 之后系统
+    // 仍可能把该请求的 LOSS 回调排在后面。若此时用户已从通知栏再次点播放，旧回调
+    // 会被当成「新请求丢了焦点」，于是刚申请到的焦点被再次放弃、刚响起的音频立刻
+    // 被系统暂停——这正是「暂停后点播放，响一下就停」的根源。每次新建或放弃请求
+    // 都递增代次，回调只认当前代次，旧请求的迟到回调直接丢弃。
+    private int focusGeneration = 0;
+    // 当前请求绑定的监听器（旧 API 分支 abandon 时需要同一个对象）
+    private AudioManager.OnAudioFocusChangeListener focusChangeListener;
     private boolean playbackActive = false;
     private boolean audioFocusGranted = false;
     private boolean audioFocusDelayed = false;
@@ -85,12 +93,24 @@ public class MusicControlPlugin extends Plugin {
     private boolean resumeWatchRunning = false;
     private long resumeWatchSilenceStart = 0;
     private final Runnable resumeWatchRunnable = this::resumeWatchTick;
-    private final AudioManager.OnAudioFocusChangeListener audioFocusListener = focusChange -> {
+
+    /** 每次申请焦点都生成一个绑定代次的监听器，旧请求的回调据此被识别并忽略 */
+    private AudioManager.OnAudioFocusChangeListener createFocusListener(final int generation) {
+        return focusChange -> handleAudioFocusChange(focusChange, generation);
+    }
+
+    private void handleAudioFocusChange(int focusChange, int generation) {
         boolean granted = focusChange == AudioManager.AUDIOFOCUS_GAIN;
         boolean transientLoss = focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
                 || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK;
         synchronized (this) {
+            // 代次不一致 = 已放弃请求的迟到回调，绝不能碰当前请求的状态
+            if (generation != focusGeneration) return;
             if (!granted) {
+                // 已处于暂停态时收到的 LOSS 来自本应用自己的 abandon 或无关请求：
+                // 前端没有正在播放的媒体需要中断，派发过去只会把 transient 标记毒化，
+                // 下次真实中断会被误判成永久丢失而不续播。
+                if (!playbackActive) return;
                 audioFocusGranted = false;
                 if (transientLoss) {
                     // 保留延迟获焦资格：电话结束后系统会主动归还焦点，不需要前端定时抢焦点。
@@ -98,6 +118,7 @@ public class MusicControlPlugin extends Plugin {
                 } else {
                     audioFocusDelayed = false;
                     playbackActive = false;
+                    // abandon 内部会递增代次，本请求后续回调全部失效
                     abandonAudioFocusLocked();
                 }
             } else {
@@ -112,7 +133,7 @@ public class MusicControlPlugin extends Plugin {
         arg.put("granted", granted);
         arg.put("transient", granted || transientLoss);
         dispatchToWeb("audioFocusChange", arg);
-    };
+    }
 
     @Override
     public void load() {
@@ -334,23 +355,26 @@ public class MusicControlPlugin extends Plugin {
             if (audioManager == null) {
                 audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
             }
+            // 新的一代请求：绑定新监听器，旧请求迟到的回调将无法再改变本请求状态。
+            focusGeneration++;
+            final AudioManager.OnAudioFocusChangeListener listener = createFocusListener(focusGeneration);
+            focusChangeListener = listener;
             int status;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (audioFocusRequest == null) {
-                    audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                            .setAudioAttributes(new AudioAttributes.Builder()
-                                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                    .build())
-                            .setWillPauseWhenDucked(true)
-                            .setAcceptsDelayedFocusGain(true)
-                            .setOnAudioFocusChangeListener(audioFocusListener)
-                            .build();
-                }
+                audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build())
+                        .setWillPauseWhenDucked(true)
+                        .setAcceptsDelayedFocusGain(true)
+                        .setOnAudioFocusChangeListener(listener)
+                        .build();
                 status = audioManager.requestAudioFocus(audioFocusRequest);
             } else {
-                // API 24/25 没有延迟获焦 API，使用兼容的旧式请求。
-                status = audioManager.requestAudioFocus(audioFocusListener,
+                // API 24/25 没有延迟获焦 API，使用兼容的旧式请求；audioFocusRequest
+                // 保持 null，因此每次播放都会走完整申请流程，同样由代次隔离旧回调。
+                status = audioManager.requestAudioFocus(listener,
                         AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
             }
 
@@ -486,17 +510,25 @@ public class MusicControlPlugin extends Plugin {
 
     // 同步释放本插件持有的焦点；调用方必须已持有 this 锁，避免与焦点回调并发破坏状态。
     private void abandonAudioFocusLocked() {
-        if (audioManager == null) return;
+        // 先让本代请求的所有回调失效：abandon 会触发系统投递 LOSS，若用户紧接着
+        // 从通知栏再次播放，这条迟到回调绝不能落到新请求上。
+        focusGeneration++;
+        if (audioManager == null) {
+            audioFocusRequest = null;
+            focusChangeListener = null;
+            return;
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (audioFocusRequest != null) audioManager.abandonAudioFocusRequest(audioFocusRequest);
-            } else {
-                audioManager.abandonAudioFocus(audioFocusListener);
+            } else if (focusChangeListener != null) {
+                audioManager.abandonAudioFocus(focusChangeListener);
             }
         } catch (Exception ignored) {
             // 系统音频服务异常时只释放本地状态，不影响网页暂停。
         }
         audioFocusRequest = null;
+        focusChangeListener = null;
     }
 
     /**
