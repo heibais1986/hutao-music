@@ -200,6 +200,8 @@ import { getSongUrl, getLyrics } from '../services/api'
 import { toAbsolute } from '../services/api'
 import { downloadSongToLocal, resolveLocalPlayUrl } from '../utils/localMusic'
 import { cloudAudioFor, cloudAudioUrl, ensureAudioCached } from '../services/audioCache'
+// 下一首预缓存：起播后后台下载下一首音频，切歌时直接命中本地 blob 地址实现秒切
+import { prefetchNextAudio, getCachedAudioUrl, releaseCache } from '../services/nextSongCache'
 import { initAudioGraph, enableSpectrumGraph, setGraphVolume, resumeAudio, setSpectrumActive, registerCanvas, isGraphActive } from '../utils/spectrum'
 import { nativeUpdateState, nativeSetPlaybackActive, nativeIsOtherAppPlaying, nativeStartResumeWatch, nativeStopResumeWatch, registerNativeMediaCommands, unregisterNativeMediaCommands, isNativeApp, nativeClearHeadsetPause, watchWebAudioOutputDisconnect, resolvePlayCommandTarget, isStartupPauseRecoverable } from '../utils/nativeMedia'
 import Playlist from './Playlist.vue'
@@ -1016,14 +1018,26 @@ function getNextSong() {
   return list[(store.currentIndex + 1) % list.length]
 }
 
+// 起播后后台预取下一首：先准备播放地址（供切歌时无网络请求地解析），再把整曲音频缓存为 blob。
 async function prefetchNextUrl() {
   const next = getNextSong()
   if (!next || next.id === store.currentSong?.id) return
   // 本地歌曲播放时直接解析文件/blob，无需网络预取
   if (next.local) return
-  // 自带直链的歌曲（抖音/汽水）无法通过后端刷新，仍跳过预取；播放时按原地址尝试。
-  if (next.audioUrl || next.sourceUrl) return
-  if (nextUrlCache.id === next.id && Date.now() - nextUrlCache.cachedAt < NEXT_URL_TTL) return
+
+  if (next.audioUrl || next.sourceUrl) {
+    // 自带直链的歌曲（抖音/汽水）无法通过后端刷新，跳过地址预取，但仍可整曲预缓存。
+    prefetchNextAudio(next, quality.value)
+    return
+  }
+  // 地址缓存有效时直接复用；prefetchNextAudio 内部按 id+音质去重，不会重复下载整曲。
+  if (nextUrlCache.id === next.id && Date.now() - nextUrlCache.cachedAt < NEXT_URL_TTL) {
+    prefetchNextAudio(next, quality.value, {
+      url: nextUrlCache.url,
+      directUrl: nextUrlCache.directUrl
+    })
+    return
+  }
   try {
     const res = await getSongUrl(next, quality.value)
     // 只在成功时同时写 id 与 url：失败时若单独清 url 会把上一轮有效缓存作废（原实现的笔误）
@@ -1034,6 +1048,13 @@ async function prefetchNextUrl() {
       nextUrlCache.cachedAt = Date.now()
     }
   } catch { /* 预取失败不影响正常播放 */ }
+  // 地址预取完成后立刻用同一份地址后台下载音频，省去再次解析的往返。
+  if (nextUrlCache.id === next.id) {
+    prefetchNextAudio(next, quality.value, {
+      url: nextUrlCache.url,
+      directUrl: nextUrlCache.directUrl
+    })
+  }
 }
 
 // 媒体会话：锁屏/通知栏显示歌曲信息与播放控制，也是 iOS Safari 后台持续播放的必要条件
@@ -1257,6 +1278,15 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
       nextUrlCache.directUrl = ''
       nextUrlCache.cachedAt = 0
     }
+    // 下一首整曲预缓存命中：直接用本地 blob 播放，跳过 CDN 解析与缓冲。
+    // 仅用于正常切歌；强刷（后台恢复/失败重试）需要重新取址，不用可能过期的 blob。
+    if (!forceRefresh) {
+      const cachedBlob = getCachedAudioUrl(song, quality.value)
+      if (cachedBlob) {
+        url = cachedBlob
+        direct = ''
+      }
+    }
     if (!cloud && url && !direct && url.startsWith('https://') && !url.includes('/api/proxy/')) {
       // 后端未提供 directUrl 但地址本身是 https 跨域直链：包装同源代理作回退。
       direct = url
@@ -1300,6 +1330,7 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
     store.isPlaying = false
   }
   store.persistPlayback()
+  // 每次起播都刷新「下一首」的地址预取与整曲预缓存；切到别的歌后旧缓存会在命中校验时被淘汰。
   prefetchNextUrl()
 
   const lrc = await getLyrics(song)
@@ -1562,6 +1593,8 @@ onUnmounted(() => {
   if (unwatchHeadset) { unwatchHeadset(); unwatchHeadset = null }
   // 组件销毁前保存进度，避免路由切换/WebView 重载丢失续播位置。
   saveProgressOnHide()
+  // 回收预缓存的 blob 地址，避免路由切换后残留内存占用。
+  releaseCache()
   // 移除原生播控命令入口，避免残留回调引用已销毁组件
   unregisterNativeMediaCommands()
   // 成对移除「原子岛开关变更」监听（pushNativeState 是组件内稳定引用，可直接移除）
