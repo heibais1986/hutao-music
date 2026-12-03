@@ -108,6 +108,15 @@
               </button>
             </div>
           </div>
+          <!-- 睡眠定时：选择多少分钟后自动暂停播放，与播放条共用同一份倒计时 -->
+          <div class="ms-group">
+            <div class="ms-label">睡眠定时</div>
+            <div class="ms-options">
+              <button class="ms-option" :class="{ active: !sleepActive }" @click="selectSleepMinutes(0)">关闭</button>
+              <button v-for="m in sleepPresets" :key="m" class="ms-option" :class="{ active: sleepActive && sleepMinutes === m }" @click="selectSleepMinutes(m)">{{ m }}分</button>
+            </div>
+            <div v-if="sleepActive" class="ms-hint">剩余 {{ sleepRemainingLabel }}，到点自动暂停播放</div>
+          </div>
           <!-- 原子岛开关：仅 vivo/OriginOS 生效。1.1.2 起默认关闭：
                X100 Pro 实测本应用未获 vivo 原子通知受理，开启只会在通知栏多一条重复通知而不出岛，
                故改为显式开启才下发，开关保留以便将来拿到白名单后复用 -->
@@ -136,6 +145,8 @@ import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { usePlayerStore } from '../stores/player'
 import { registerCanvas, setSpectrumActive } from '../utils/spectrum'
+// 睡眠定时：与播放条共用同一份倒计时状态
+import { sleepActive, sleepMinutes, sleepRemainingLabel, sleepPresets, setSleepTimer } from '../utils/sleepTimer'
 
 const store = usePlayerStore()
 const router = useRouter()
@@ -162,6 +173,11 @@ const pageAnim = ref(null)
 function setStyle(style) {
   playerStyle.value = style
   localStorage.setItem('lyricsPlayerStyle', style)
+}
+
+// 选择睡眠定时时长：0 表示关闭
+function selectSleepMinutes(minutes) {
+  setSleepTimer(Number(minutes) || 0)
 }
 
 // 切换并保存频谱开关状态

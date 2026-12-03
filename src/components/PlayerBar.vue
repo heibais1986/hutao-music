@@ -93,6 +93,21 @@
       </div>
 
       <div class="player-right">
+        <!-- 睡眠定时：启用后显示剩余时间，点击可重新选择或关闭 -->
+        <div class="sleep-wrap" ref="sleepWrap">
+          <button class="ctrl-btn sleep-btn" :class="{ active: sleepActive }" @click.stop="toggleSleepMenu" title="睡眠定时">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-5.4-5.4c0-1.77.86-3.34 2.18-4.32C12.86 3.08 12.44 3 12 3z"/></svg>
+            <span v-if="sleepActive" class="sleep-countdown">{{ sleepRemainingLabel }}</span>
+          </button>
+          <transition name="fade">
+            <div v-if="showSleepMenu" class="sleep-menu">
+              <div class="quality-menu-title">睡眠定时</div>
+              <div class="sleep-option" :class="{ active: !sleepActive }" @click="selectSleepMinutes(0)">关闭</div>
+              <div v-for="m in sleepPresets" :key="m" class="sleep-option" :class="{ active: sleepActive && sleepMinutes === m }" @click="selectSleepMinutes(m)">{{ m }} 分钟后</div>
+              <div v-if="sleepActive" class="sleep-hint">剩余 {{ sleepRemainingLabel }}</div>
+            </div>
+          </transition>
+        </div>
         <div class="quality-wrap" ref="qualityWrap">
           <button class="ctrl-btn quality-btn" :class="{ boosted: quality !== 'standard' }" @click.stop="toggleQualityMenu" title="音质">{{ qualityLabel }} <span class="quality-caret">&#x25BE;</span></button>
           <transition name="fade">
@@ -105,6 +120,11 @@
             </div>
           </transition>
         </div>
+        <!-- 手机端播放条隐藏右侧控件，在歌词页设置面板里也提供了睡眠定时入口 -->
+        <button class="ctrl-btn mobile-sleep-btn" :class="{ active: sleepActive }" @click.stop="toggleSleepMenu" title="睡眠定时">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-5.4-5.4c0-1.77.86-3.34 2.18-4.32C12.86 3.08 12.44 3 12 3z"/></svg>
+          <span v-if="sleepActive" class="sleep-countdown">{{ sleepRemainingLabel }}</span>
+        </button>
         <button class="ctrl-btn" :class="{ active: store.showLyricsPanel }" @click="store.showLyricsPanel = !store.showLyricsPanel" title="歌词面板">&#x1F3B5;</button>
         <button class="ctrl-btn" :class="{ active: store.desktopLyrics }" @click="store.desktopLyrics = !store.desktopLyrics" title="桌面歌词">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M21 2H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h7v2H8v2h8v-2h-2v-2h7c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H3V4h18v12z"/></svg>
@@ -202,6 +222,8 @@ import { downloadSongToLocal, resolveLocalPlayUrl } from '../utils/localMusic'
 import { cloudAudioFor, cloudAudioUrl, ensureAudioCached } from '../services/audioCache'
 // 下一首预缓存：起播后后台下载下一首音频，切歌时直接命中本地 blob 地址实现秒切
 import { prefetchNextAudio, getCachedAudioUrl, releaseCache } from '../services/nextSongCache'
+// 睡眠定时：到点自动暂停；倒计时由模块统一维护，播放条只负责展示与暂停
+import { sleepActive, sleepMinutes, sleepRemainingLabel, sleepPresets, setSleepTimer, onSleepExpire } from '../utils/sleepTimer'
 import { initAudioGraph, enableSpectrumGraph, setGraphVolume, resumeAudio, setSpectrumActive, registerCanvas, isGraphActive } from '../utils/spectrum'
 import { nativeUpdateState, nativeSetPlaybackActive, nativeIsOtherAppPlaying, nativeStartResumeWatch, nativeStopResumeWatch, registerNativeMediaCommands, unregisterNativeMediaCommands, isNativeApp, nativeClearHeadsetPause, watchWebAudioOutputDisconnect, resolvePlayCommandTarget, isStartupPauseRecoverable } from '../utils/nativeMedia'
 import Playlist from './Playlist.vue'
@@ -278,6 +300,9 @@ const qualityWrap = ref(null)
 // 音量弹出面板
 const showVolumePopup = ref(false)
 const volumeWrapRef = ref(null)
+// 睡眠定时菜单展开状态
+const showSleepMenu = ref(false)
+const sleepWrap = ref(null)
 
 function toggleVolumePopup() {
   showVolumePopup.value = !showVolumePopup.value
@@ -299,10 +324,22 @@ function toggleQualityMenu() {
   showQualityMenu.value = !showQualityMenu.value
 }
 
-// 点击音质菜单外部时关闭菜单
+// 展开/收起睡眠定时菜单
+function toggleSleepMenu() {
+  showSleepMenu.value = !showSleepMenu.value
+}
+
+// 选择定时时长：0 表示关闭；选完即收起菜单
+function selectSleepMinutes(minutes) {
+  setSleepTimer(Number(minutes) || 0)
+  showSleepMenu.value = false
+}
+
+// 点击音质/音量/睡眠菜单外部时关闭对应菜单
 function onDocClick(e) {
   if (qualityWrap.value && !qualityWrap.value.contains(e.target)) showQualityMenu.value = false
   if (volumeWrapRef.value && !volumeWrapRef.value.contains(e.target)) showVolumePopup.value = false
+  if (sleepWrap.value && !sleepWrap.value.contains(e.target)) showSleepMenu.value = false
 }
 
 // 切换音质：保存偏好，若正在播放则重新获取当前歌曲的对应音质地址并保持进度
@@ -1565,6 +1602,11 @@ function onImgError(e) {
 onMounted(() => {
   initAudio()
   setupMediaSession()
+  // 睡眠定时到点：只在播放中才暂停（用户可能已在倒计时期间手动暂停），
+  // 走 togglePlay 让 isPlaying 监听统一处理暂停媒体、释放原生焦点并落盘进度。
+  onSleepExpire(() => {
+    if (store.isPlaying) store.togglePlay()
+  })
   // 网页版浏览器：音频输出设备被移除（拔耳机 / 蓝牙断开）时暂停；
   // App 内由原生 MusicControlPlugin 处理，这里返回空函数
   unwatchHeadset = watchWebAudioOutputDisconnect(handleHeadsetDisconnect)
@@ -1595,6 +1637,8 @@ onUnmounted(() => {
   saveProgressOnHide()
   // 回收预缓存的 blob 地址，避免路由切换后残留内存占用。
   releaseCache()
+  // 注销睡眠定时到期回调，避免组件销毁后残留闭包引用。
+  onSleepExpire(null)
   // 移除原生播控命令入口，避免残留回调引用已销毁组件
   unregisterNativeMediaCommands()
   // 成对移除「原子岛开关变更」监听（pushNativeState 是组件内稳定引用，可直接移除）
@@ -1920,6 +1964,75 @@ onUnmounted(() => {
   justify-content: flex-end;
 }
 
+/* 睡眠定时按钮与菜单：复用音质菜单的圆角面板风格 */
+.sleep-wrap { position: relative; }
+
+.sleep-btn,
+.mobile-sleep-btn {
+  width: auto;
+  min-width: 34px;
+  padding: 0 6px;
+  gap: 3px;
+}
+
+/* 手机端播放条默认隐藏右侧控件，这里单独放出一个睡眠定时按钮 */
+.mobile-sleep-btn { display: none; }
+
+.sleep-countdown {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.sleep-menu {
+  position: absolute;
+  bottom: 44px;
+  right: -8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  padding: 6px;
+  min-width: 118px;
+  z-index: 100;
+  box-shadow: var(--shadow-lg);
+}
+
+.sleep-menu::before {
+  content: '';
+  position: absolute;
+  top: -5px;
+  right: 22px;
+  width: 10px;
+  height: 10px;
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border-color);
+  border-left: 1px solid var(--border-color);
+  transform: rotate(45deg);
+}
+
+.sleep-option {
+  display: flex;
+  align-items: center;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  border-radius: 8px;
+  white-space: nowrap;
+  transition: all 0.2s;
+}
+
+.sleep-option:hover { background: var(--accent-softer); color: var(--text-primary); }
+.sleep-option.active { background: var(--accent); color: #fff; font-weight: 600; }
+
+.sleep-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 6px 12px 2px;
+  border-top: 1px solid var(--border-color);
+  margin-top: 4px;
+}
+
 .quality-wrap { position: relative; }
 
 .quality-btn {
@@ -2187,7 +2300,7 @@ onUnmounted(() => {
 /* ===== 平板：两侧信息收窄，避免控制区拥挤 ===== */
 @media (max-width: 1023px) {
   .player-left { width: 240px; }
-  .player-right { width: 190px; }
+  .player-right { width: 224px; }
   .player-inner { padding: 0 24px; gap: 16px; }
   .progress-area { padding: 0 24px; }
   .song-info .text .title,
@@ -2327,9 +2440,22 @@ onUnmounted(() => {
     font-size: 15px;
   }
 
-  /* 手机上隐藏右侧不常用控件（音质、歌词面板、桌面歌词、下载、静音、音量） */
+  /* 手机上隐藏右侧不常用控件（音质、歌词面板、桌面歌词、下载、静音、音量），仅保留睡眠定时 */
   .player-right {
+    display: flex;
+    width: auto;
+  }
+
+  .player-right > :not(.sleep-wrap):not(.mobile-sleep-btn) {
     display: none;
+  }
+
+  .mobile-sleep-btn {
+    display: flex;
+  }
+
+  .sleep-menu {
+    right: -6px;
   }
 
   /* 手机端取消频谱设置与频谱覆盖层，仅保留封面上的迷你频谱 */
