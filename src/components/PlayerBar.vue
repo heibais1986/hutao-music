@@ -93,7 +93,8 @@
       </div>
 
       <div class="player-right">
-        <!-- 睡眠定时：启用后显示剩余时间，点击可重新选择或关闭 -->
+        <!-- 睡眠定时：启用后显示剩余时间，点击可重新选择或关闭；
+             全端共用一个按钮，手机端通过媒体查询隐藏其它次要控件 -->
         <div class="sleep-wrap" ref="sleepWrap">
           <button class="ctrl-btn sleep-btn" :class="{ active: sleepActive }" @click.stop="toggleSleepMenu" title="睡眠定时">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-5.4-5.4c0-1.77.86-3.34 2.18-4.32C12.86 3.08 12.44 3 12 3z"/></svg>
@@ -120,11 +121,6 @@
             </div>
           </transition>
         </div>
-        <!-- 手机端播放条隐藏右侧控件，在歌词页设置面板里也提供了睡眠定时入口 -->
-        <button class="ctrl-btn mobile-sleep-btn" :class="{ active: sleepActive }" @click.stop="toggleSleepMenu" title="睡眠定时">
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-5.4-5.4c0-1.77.86-3.34 2.18-4.32C12.86 3.08 12.44 3 12 3z"/></svg>
-          <span v-if="sleepActive" class="sleep-countdown">{{ sleepRemainingLabel }}</span>
-        </button>
         <button class="ctrl-btn" :class="{ active: store.showLyricsPanel }" @click="store.showLyricsPanel = !store.showLyricsPanel" title="歌词面板">&#x1F3B5;</button>
         <button class="ctrl-btn" :class="{ active: store.desktopLyrics }" @click="store.desktopLyrics = !store.desktopLyrics" title="桌面歌词">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M21 2H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h7v2H8v2h8v-2h-2v-2h7c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H3V4h18v12z"/></svg>
@@ -1967,16 +1963,12 @@ onUnmounted(() => {
 /* 睡眠定时按钮与菜单：复用音质菜单的圆角面板风格 */
 .sleep-wrap { position: relative; }
 
-.sleep-btn,
-.mobile-sleep-btn {
+.sleep-btn {
   width: auto;
   min-width: 34px;
   padding: 0 6px;
   gap: 3px;
 }
-
-/* 手机端播放条默认隐藏右侧控件，这里单独放出一个睡眠定时按钮 */
-.mobile-sleep-btn { display: none; }
 
 .sleep-countdown {
   font-size: 10px;
@@ -2440,18 +2432,14 @@ onUnmounted(() => {
     font-size: 15px;
   }
 
-  /* 手机上隐藏右侧不常用控件（音质、歌词面板、桌面歌词、下载、静音、音量），仅保留睡眠定时 */
+  /* 手机上隐藏右侧不常用控件（音质、歌词面板、桌面歌词、下载、静音、音量），仅保留唯一的睡眠定时 */
   .player-right {
     display: flex;
     width: auto;
   }
 
-  .player-right > :not(.sleep-wrap):not(.mobile-sleep-btn) {
+  .player-right > :not(.sleep-wrap) {
     display: none;
-  }
-
-  .mobile-sleep-btn {
-    display: flex;
   }
 
   .sleep-menu {
