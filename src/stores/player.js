@@ -80,10 +80,21 @@ export const usePlayerStore = defineStore('player', () => {
     }
   }
 
+  // 随机播放取下一首的索引：排除当前正在播的歌曲，避免连着抽到同一首。
+  // 做法是在"去掉自己"后的 len-1 个候选里等概率抽一个，再往后偏移映射回原索引，
+  // 这样每个候选概率仍相等（1/(len-1)），也不会像反复重抽那样有收敛问题。
+  function randomOtherIndex() {
+    const len = playlist.value.length
+    if (len <= 1) return Math.max(currentIndex.value, 0)
+    // 当前索引失效（-1，例如恢复的歌曲不在列表里）时没有"自己"要排除，直接全列表等概率抽
+    if (currentIndex.value < 0) return Math.floor(Math.random() * len)
+    return (currentIndex.value + 1 + Math.floor(Math.random() * (len - 1))) % len
+  }
+
   function playNext() {
     if (playlist.value.length === 0) return
     if (playMode.value === 'random') {
-      currentIndex.value = Math.floor(Math.random() * playlist.value.length)
+      currentIndex.value = randomOtherIndex()
     } else {
       currentIndex.value = (currentIndex.value + 1) % playlist.value.length
     }
@@ -98,7 +109,8 @@ export const usePlayerStore = defineStore('player', () => {
   function playPrev() {
     if (playlist.value.length === 0) return
     if (playMode.value === 'random') {
-      currentIndex.value = Math.floor(Math.random() * playlist.value.length)
+      // 随机模式下"上一首"没有历史可回溯，同样随机取一首不是当前歌曲的
+      currentIndex.value = randomOtherIndex()
     } else {
       currentIndex.value = (currentIndex.value - 1 + playlist.value.length) % playlist.value.length
     }
@@ -199,7 +211,7 @@ export const usePlayerStore = defineStore('player', () => {
     currentSong, playlist, currentIndex, isPlaying, volume, currentTime, duration,
     playMode,     showPlaylist, playModes, nextMode,
     rawLyrics, rawTransLyrics, currentLyricIndex, desktopLyrics, showLyricsPanel, seekTime, favVersion, dlVersion,
-    playSong, togglePlay, playNext, playPrev, addToPlaylist, removeFromPlaylist,
+    playSong, togglePlay, playNext, playPrev, randomOtherIndex, addToPlaylist, removeFromPlaylist,
     clearPlaylist, setVolume, togglePlayMode, togglePlaylist, closePlaylist, playAll, touchFavVersion, touchDlVersion,
     persistPlayback
   }

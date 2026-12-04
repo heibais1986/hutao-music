@@ -36,7 +36,8 @@
 
       <div class="player-center">
         <div class="controls">
-          <button class="ctrl-btn mode-btn" @click="store.togglePlayMode" :title="playModeText">
+          <!-- mode-on：手机端无 title 悬浮提示，靠高亮表明当前已不是默认的顺序播放 -->
+          <button class="ctrl-btn mode-btn" :class="{ 'mode-on': store.playMode !== 'sequence' }" @click="store.togglePlayMode" :title="playModeText">
             <!-- 顺序播放：列表+播放箭头 -->
             <svg v-if="store.playMode === 'sequence'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/>
@@ -1047,7 +1048,8 @@ const nextUrlCache = { id: null, url: '', directUrl: '', cachedAt: 0 }
 function getNextSong() {
   const list = store.playlist
   if (!list.length) return null
-  if (store.playMode === 'random') return list[Math.floor(Math.random() * list.length)]
+  // 随机模式复用 store 的取值逻辑，预取的歌不会是当前这首，否则预取白做
+  if (store.playMode === 'random') return list[store.randomOtherIndex()]
   return list[(store.currentIndex + 1) % list.length]
 }
 
@@ -2399,7 +2401,7 @@ onUnmounted(() => {
     display: none;
   }
 
-  /* 控制区只保留「上一首隐藏 / 播放 / 下一首 / 播放列表」 */
+  /* 控制区保留「播放模式 / 播放 / 下一首 / 播放列表」，上一首仍隐藏给模式按钮腾出宽度 */
   .player-center {
     width: auto;
     flex: 0 0 auto;
@@ -2412,12 +2414,17 @@ onUnmounted(() => {
     justify-content: flex-end;
   }
 
-  .mode-btn,
   .prev-btn,
   .spectrum-btn,
   .style-btn,
   .color-btn {
     display: none;
+  }
+
+  /* 手机端切模式的反馈：顺序播放保持常规灰色，单曲循环/随机播放用主题色点亮。
+     规则只写在媒体查询内，不影响桌面/平板原有的纯图标样式。 */
+  .mode-btn.mode-on {
+    color: var(--accent);
   }
 
   .ctrl-btn {
@@ -2453,6 +2460,28 @@ onUnmounted(() => {
 
   .lyrics-panel {
     border-radius: 16px 16px 0 0;
+  }
+}
+
+/* ===== 窄屏手机（≤420px）：播放条多出模式按钮，收紧间距与封面，把歌名宽度补回来。
+       阈值取 420，大屏手机（430px 以上）仍保持原有的 42px 封面与间距 ===== */
+@media (max-width: 420px) {
+  .player-inner {
+    gap: 6px;
+  }
+
+  .song-info {
+    gap: 8px;
+  }
+
+  .cover-wrap,
+  .song-info .cover {
+    width: 38px;
+    height: 38px;
+  }
+
+  .controls {
+    gap: 0;
   }
 }
 </style>
