@@ -15,6 +15,28 @@ function plugin() {
   return (cap.Plugins && cap.Plugins.MusicControl) || null
 }
 
+// 等待原生回包的上限（毫秒）。实测 vivo 上进程被系统冻结再解冻的窗口里，原生侧已经执行了请求，
+// 回包却到不了网页，Promise 永远不结束；不设上限的话播放流程会一直卡在等结果上
+// （通知栏点播放没反应就是这么来的）。超时后按各方法的默认值继续，见下方两个函数。
+const NATIVE_CALL_TIMEOUT_MS = 1500
+
+// 给原生调用加超时：超时或原生报错都按 fallback 返回，调用方不用再各自 try/catch
+function settleWith(promise, fallback) {
+  return new Promise(resolve => {
+    let settled = false
+    let timer = 0
+    const finish = value => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    // 这里的 setTimeout 嵌套层数为 0，不受 Chromium 对后台页面深层定时器的分钟级节流，到点会执行
+    timer = setTimeout(() => finish(fallback), NATIVE_CALL_TIMEOUT_MS)
+    Promise.resolve(promise).then(value => finish(value), () => finish(fallback))
+  })
+}
+
 // 是否运行在原生 App 内（前端据此决定要不要通知前台服务）
 export function isNativeApp() {
   return !!plugin()
@@ -90,22 +112,33 @@ export function nativeUpdateState(s) {
   }).catch(() => {})
 }
 
-// 播放/主动暂停时申请或释放原生音频焦点；返回值 granted 表示可立即播放，delayed 表示等待系统回调
+// 播放/主动暂停时申请或释放原生音频焦点；返回值 granted 表示可立即播放，delayed 表示等待系统回调。
+// 申请超时或报错时按「可立即播放」处理：提前申请焦点只是起播前的把关，媒体起播时 Chromium 自己
+// 也会申请，通话等场景仍会被系统挡住，不会因此抢到别人的声音；而卡住不返回才是最糟的结果。
 export function nativeSetPlaybackActive(active) {
   const p = plugin()
   if (!p || typeof p.setPlaybackActive !== 'function') return Promise.resolve({ granted: true, delayed: false })
-  return p.setPlaybackActive({ active: !!active }).catch(() => ({ granted: false, delayed: false }))
+  return settleWith(
+    p.setPlaybackActive({ active: !!active }),
+    active ? { granted: true, delayed: false } : { granted: false, delayed: false }
+  )
 }
 
-// 查询是否有其他应用正在播放媒体音频（自动续播前的安全检查，见原生插件同名方法注释）
-export function nativeIsOtherAppPlaying() {
+// 查询是否有其他应用正在播放媒体音频（自动续播前的安全检查，见原生插件同名方法注释）。
+// fallbackPlaying：查询超时或报错时采用的结果。默认按「仍在播放」保守等待；
+// 只有原生看门狗已确认对方静默（或系统已归还焦点）的续播入口才传 false，否则在回包丢失的
+// 解冻窗口里会永远等下去。
+export function nativeIsOtherAppPlaying(fallbackPlaying = true) {
   const p = plugin()
+  const fallback = { playing: fallbackPlaying }
   if (!p || typeof p.isOtherAppPlaying !== 'function') return Promise.resolve({ playing: false })
-  return p.isOtherAppPlaying().catch(() => ({ playing: false }))
+  return settleWith(p.isOtherAppPlaying(), fallback)
 }
 
 // 启动原生"等待打断方结束"看门狗：切后台后 JS 定时器被 Chromium 强力节流，
 // 由原生 Handler 每秒查询系统播放状态，对方结束并静默 5 秒后派发恢复回调。
+// 等待期间原生还会播放一段无声音轨（走提示音流）保活：vivo 等厂商会在应用退到后台且不出声后冻结进程，
+// 冻结后看门狗停摆且无法自救（闹钟被系统清除、定时任务不执行），只能靠"仍在出声"避免被冻结。
 // 前端 JS 轮询只在可见时工作，两者互补（见原生插件方法注释）。
 export function nativeStartResumeWatch() {
   const p = plugin()

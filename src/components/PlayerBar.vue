@@ -870,7 +870,9 @@ function scheduleInterruptionResume() {
 //   （前台可见时 JS 轮询并行工作，响应更快；切后台后只有原生看门狗能继续运行）。
 // 注意：这里不再拦截 document.hidden——切后台后自动续播正是需求本身，
 // 播放安全性由门控检查（isOtherAppPlaying）保证，与页面可见性无关。
-async function resumeInterruptedAudio() {
+// focusReturned：本次续播由「焦点已归还」的回调触发——原生看门狗已确认对方静默满 5 秒，
+// 或系统在通话结束后归还了焦点。只有这种情况下的查询超时才按「对方已停」处理，见下方门控处。
+async function resumeInterruptedAudio(focusReturned = false) {
   if (!resumeAfterInterruption || !audio || !store.currentSong) return
   // 媒体已经在播就不必再恢复：可能是 Chromium 在焦点归还后自动续播，或上一轮恢复已成功。
   // 此时若再走 playAudio 重新申请原生焦点，会把 Chromium 刚拿到的焦点顶掉，
@@ -880,7 +882,11 @@ async function resumeInterruptedAudio() {
     return
   }
   if (isNativeApp()) {
-    const other = await nativeIsOtherAppPlaying()
+    // 【修复】门控查询带超时兜底：进程被厂商冻结再解冻的窗口里，原生回包可能到不了网页，
+    // 原先的 Promise 会永远不结束，续播就卡死在这一行。超时后的取值分两种：
+    // 焦点已归还的回调入口按「对方已停」（看门狗已确认静默，正是要在这个窗口里把播放拉起来）；
+    // 其余入口按「对方仍在播」保守等待，之后交给看门狗。
+    const other = await nativeIsOtherAppPlaying(!focusReturned)
     // 等待期间续播意图可能已被清除（用户暂停/切歌/播完）
     if (!resumeAfterInterruption) return
     // 【修复】等待期间媒体可能已被另一条路径拉起（看门狗、轮询、通知栏播放与本函数并发）。
@@ -964,7 +970,9 @@ function onNativeAudioFocusChange(change) {
   // 不再因页面在后台而拦截：切后台后"对方结束即自动续播"正是需求本身，
   // 播放安全性由 resumeInterruptedAudio 里的门控检查（isOtherAppPlaying）保证。
   resumeRetryAttempt = 0
-  resumeInterruptedAudio()
+  // 走到这里说明本轮回调是「焦点已归还」（原生看门狗确认静默，或系统归还焦点）：
+  // 让门控查询超时时按「对方已停」处理，见 resumeInterruptedAudio
+  resumeInterruptedAudio(granted)
 }
 
 // App 恢复前台时优先处理音频中断；visibilitychange/focus/pageshow 三种信号互为补充

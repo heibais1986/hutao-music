@@ -8,7 +8,9 @@ import android.media.AudioAttributes;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
+import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.os.Build;
 
 import com.getcapacitor.JSObject;
@@ -94,6 +96,44 @@ public class MusicControlPlugin extends Plugin {
     private long resumeWatchSilenceStart = 0;
     private final Runnable resumeWatchRunnable = this::resumeWatchTick;
 
+    // ===== 等待期间的保活（防止被厂商冻结） =====
+    // 为什么光有上面的 Handler 轮询不够：vivo 等厂商会在应用退到后台且不再出声后的几秒到半分钟内，
+    // 用 cgroup 把整个进程（连同 WebView 渲染进程）冻结。冻结期间 Handler 回调和 JS 定时器全部停摆，
+    // 而「等待打断方结束」恰恰发生在本应用不出声的时候——被打断后稍过一会儿，看门狗就再也醒不来，
+    // 表现为被打断后不再自动续播。
+    // 冻结之后没有任何自救手段（vivo 实测）：闹钟在冻结瞬间被系统清除（闹钟记录里 Reason=frozen），
+    // 定时任务挂起不执行，把应用加进电池优化白名单也照样冻结。所以只能避免被冻结。
+    // 实测唯一稳定的例外是「应用仍在出声」：出声期间进程不会被冻结。
+    // 因此退到后台等待时播放一段无声音轨，让系统继续把本应用当作正在播放；
+    // 续播、用户暂停或回到 App 时立即收掉，单次最长保活 RESUME_KEEPALIVE_MAX_MS。
+    // 音轨必须走提示音流而不是媒体流：看门狗靠 isMusicActive() 判断「对方是否还在出声」，
+    // 它只看媒体流。走媒体流的话保活音轨自己就会被算成「有人在播」（实测即使每次探测前
+    // 短暂暂停它，结果也不稳定），看门狗永远等不到静默，无法续播。
+    private static final int SILENT_SAMPLE_RATE = 44100;
+    // 循环缓冲长度：静态模式下由系统底层直接循环播放，应用层不需要持续写入，没有 CPU 开销
+    private static final int SILENT_DURATION_MS = 100;
+    // 保活时长上限：长时间无人理睬时不再占着音频通道耗电。
+    // 到点只收掉保活，看门狗继续运行（没被冻结的设备上仍能自动续播）
+    private static final long RESUME_KEEPALIVE_MAX_MS = 30 * 60 * 1000L;
+    private AudioTrack keepAliveTrack;
+    // 本轮等待的起始时间：用于判断保活是否超时
+    private long resumeWatchStartedAt = 0;
+    // WebView 所在页面是否可见：前台不存在被冻结的问题，只在后台等待时才需要保活
+    private boolean webViewForeground = true;
+
+    // WebView 里的媒体起播时 Chromium 会以自己的客户端再申请一次焦点，把本插件的请求顶掉，
+    // 而 Chromium 在媒体暂停后仍长期保留自己的焦点条目。下次播放前若本插件重新申请，
+    // 系统会给 Chromium 的旧条目补发「永久失去焦点」；这个回调异步到达，一旦晚于 play()，
+    // Chromium 就会把刚起播的媒体暂停掉（进程被系统解冻的瞬间主线程很忙，这种乱序很容易出现）。
+    // 所以只要确定焦点仍在 Chromium 手里就不再重复申请，直接放行，焦点交给 Chromium 自己处理。
+    private boolean webViewHoldsFocus = false;
+    // 本进程是否已经申请过焦点：首次申请时 WebView 里还没有任何媒体播过，不存在旧条目，无需延迟
+    private boolean focusRequestedBefore = false;
+    // 新申请焦点后延迟回包的时间：等系统发给 Chromium 旧条目的「永久失去焦点」先被主线程处理完，
+    // 再让前端 play()，避免刚起播就被那个迟到的回调暂停（200 毫秒是留给解冻瞬间主线程繁忙的余量；
+    // 实测那条回调在申请焦点后 30 毫秒左右被处理）
+    private static final long FOCUS_RESOLVE_DELAY_MS = 200;
+
     /** 每次申请焦点都生成一个绑定代次的监听器，旧请求的回调据此被识别并忽略 */
     private AudioManager.OnAudioFocusChangeListener createFocusListener(final int generation) {
         return focusChange -> handleAudioFocusChange(focusChange, generation);
@@ -118,6 +158,9 @@ public class MusicControlPlugin extends Plugin {
                 } else {
                     audioFocusDelayed = false;
                     playbackActive = false;
+                    // 本请求被顶掉后焦点不在我们手里：若是 WebView 起播造成的交接，
+                    // 条目归 Chromium 并长期保留（见 webViewHoldsFocus 注释）
+                    webViewHoldsFocus = true;
                     // abandon 内部会递增代次，本请求后续回调全部失效
                     abandonAudioFocusLocked();
                 }
@@ -146,10 +189,32 @@ public class MusicControlPlugin extends Plugin {
         unregisterHeadsetDisconnectWatch();
         synchronized (this) {
             playbackActive = false;
+            // 网页已不存在，续播看门狗与保活音轨一并收掉
+            stopResumeWatchLocked();
             abandonAudioFocusLocked();
         }
         if (instance == this) instance = null;
         super.handleOnDestroy();
+    }
+
+    // 页面回到前台：冻结只发生在后台，不再需要保活
+    @Override
+    protected void handleOnStart() {
+        webViewForeground = true;
+        synchronized (this) {
+            stopKeepAliveLocked();
+        }
+        super.handleOnStart();
+    }
+
+    // 页面退到后台（含锁屏）：若正在等待打断方结束，开始保活，防止稍后被厂商冻结
+    @Override
+    protected void handleOnStop() {
+        webViewForeground = false;
+        synchronized (this) {
+            if (resumeWatchRunning) startKeepAliveLocked();
+        }
+        super.handleOnStop();
     }
 
     // ==================== 耳机 / 蓝牙断开 → 暂停 ====================
@@ -349,6 +414,16 @@ public class MusicControlPlugin extends Plugin {
                 call.resolve(result);
                 return;
             }
+            // 焦点仍由 Chromium 持有（上次起播交接后它一直保留条目）：不再重复申请，
+            // 避免 Chromium 的旧条目收到「永久失去焦点」后把刚起播的媒体暂停（见 webViewHoldsFocus 注释）
+            if (webViewHoldsFocus) {
+                audioFocusGranted = true;
+                audioFocusDelayed = false;
+                result.put("granted", true);
+                result.put("delayed", false);
+                call.resolve(result);
+                return;
+            }
             // 走到这里说明请求对象已被放弃（永久丢失/用户暂停），重新申请是必要的：
             // 上次延迟获焦可能只是 WebView 自身焦点交接留下的旧状态；用户再次播放时重新请求，
             // 电话已结束就能立即获焦，真正仍在通话中时系统会继续返回 delayed。
@@ -389,7 +464,15 @@ public class MusicControlPlugin extends Plugin {
             }
             result.put("granted", audioFocusGranted);
             result.put("delayed", audioFocusDelayed);
-            call.resolve(result);
+            // 不是本进程的首次申请时延迟回包：让系统发给 Chromium 旧条目的「永久失去焦点」
+            // 先被主线程处理完，前端再 play()，否则那个迟到的回调会暂停刚起播的媒体
+            // （见 FOCUS_RESOLVE_DELAY_MS 注释）。延迟期间用户若已暂停/切歌，前端会用序号丢弃这个结果。
+            if (focusRequestedBefore) {
+                mainHandler.postDelayed(() -> call.resolve(result), FOCUS_RESOLVE_DELAY_MS);
+            } else {
+                call.resolve(result);
+            }
+            focusRequestedBefore = true;
         }
     }
 
@@ -442,10 +525,19 @@ public class MusicControlPlugin extends Plugin {
                 return;
             }
             ensureAudioManager();
-            resumeWatchRunning = true;
+            // 同一轮等待被重复启动时只重置静默计时，起始时间和保活沿用本轮已有的
+            if (!resumeWatchRunning) {
+                resumeWatchStartedAt = SystemClock.elapsedRealtime();
+                resumeWatchRunning = true;
+                // 页面在后台才需要保活（见保活段首的说明）
+                if (!webViewForeground) startKeepAliveLocked();
+            }
             resumeWatchSilenceStart = 0;
             mainHandler.removeCallbacks(resumeWatchRunnable);
             mainHandler.postDelayed(resumeWatchRunnable, RESUME_WATCH_INTERVAL_MS);
+            // 进入等待说明媒体是被别的声音打断的：Chromium 的焦点条目多半已被系统移除，
+            // 之后续播前需要重新申请（电话等场景仍靠「延迟获焦」判断）
+            webViewHoldsFocus = false;
         }
         call.resolve();
     }
@@ -453,15 +545,90 @@ public class MusicControlPlugin extends Plugin {
     /** 停止看门狗：用户主动暂停、切歌、恢复成功等场景由前端调用 */
     @PluginMethod
     public void stopResumeWatch(PluginCall call) {
-        stopResumeWatchLocked();
+        synchronized (this) {
+            stopResumeWatchLocked();
+        }
         call.resolve();
     }
 
-    // 停止看门狗并清掉静默计时；调用方若已持有 this 锁则直接复用
+    // 停止看门狗并清掉静默计时；调用方需已持有 this 锁
     private void stopResumeWatchLocked() {
         resumeWatchRunning = false;
         resumeWatchSilenceStart = 0;
         mainHandler.removeCallbacks(resumeWatchRunnable);
+        stopKeepAliveLocked();
+    }
+
+    /**
+     * 开始保活（原因见保活段首的说明）；调用方需已持有 this 锁。
+     * 只在「正在等待 + 未超时」时真正启动，其余情况先清干净。
+     */
+    private void startKeepAliveLocked() {
+        if (!resumeWatchRunning
+                || SystemClock.elapsedRealtime() - resumeWatchStartedAt >= RESUME_KEEPALIVE_MAX_MS) {
+            stopKeepAliveLocked();
+            return;
+        }
+        if (keepAliveTrack == null) {
+            keepAliveTrack = createSilentTrack();
+        }
+    }
+
+    /**
+     * 创建循环播放的无声音轨（走提示音流，原因见保活段首的说明）。
+     * @return 已开始播放的音轨；创建失败返回 null（保活只是尽力而为，不影响续播流程本身）
+     */
+    private AudioTrack createSilentTrack() {
+        AudioTrack track = null;
+        try {
+            int channelMask = AudioFormat.CHANNEL_OUT_MONO;
+            int frames = SILENT_SAMPLE_RATE * SILENT_DURATION_MS / 1000;
+            int bytes = Math.max(frames * 2, AudioTrack.getMinBufferSize(
+                    SILENT_SAMPLE_RATE, channelMask, AudioFormat.ENCODING_PCM_16BIT));
+            track = new AudioTrack(
+                    new AudioAttributes.Builder()
+                            // 提示音用途：系统会把它归到提示音流而不是媒体流，看门狗的判断不受影响
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build(),
+                    new AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(SILENT_SAMPLE_RATE)
+                            .setChannelMask(channelMask)
+                            .build(),
+                    bytes, AudioTrack.MODE_STATIC, AudioManager.AUDIO_SESSION_ID_GENERATE);
+            // 写入全 0 的静音数据；静态模式下这段数据留在系统底层，应用层不再参与
+            track.write(new short[bytes / 2], 0, bytes / 2, AudioTrack.WRITE_BLOCKING);
+            // 循环区间为整个缓冲，-1 表示无限循环；必须在 play 之前设好，否则放完一遍就停
+            track.setLoopPoints(0, bytes / 2, -1);
+            track.play();
+            if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                throw new IllegalStateException("play state " + track.getPlayState());
+            }
+            return track;
+        } catch (Exception e) {
+            if (track != null) {
+                try {
+                    track.release();
+                } catch (Exception ignored) {
+                    // 释放失败不影响后续流程
+                }
+            }
+            return null;
+        }
+    }
+
+    // 收掉保活：续播、用户暂停、回到前台或保活超时；调用方需已持有 this 锁
+    private void stopKeepAliveLocked() {
+        AudioTrack track = keepAliveTrack;
+        keepAliveTrack = null;
+        if (track == null) return;
+        try {
+            track.stop();
+            track.release();
+        } catch (Exception ignored) {
+            // 释放失败不影响后续流程
+        }
     }
 
     // 看门狗每秒执行一次：有人在播则重新计时静默，静默满 5 秒即派发恢复
@@ -472,6 +639,11 @@ public class MusicControlPlugin extends Plugin {
             if (isHeadsetResumeGuardActive()) {
                 stopResumeWatchLocked();
                 return;
+            }
+            // 保活超时：只收掉保活，看门狗本身继续（见 RESUME_KEEPALIVE_MAX_MS）
+            if (keepAliveTrack != null
+                    && SystemClock.elapsedRealtime() - resumeWatchStartedAt >= RESUME_KEEPALIVE_MAX_MS) {
+                stopKeepAliveLocked();
             }
         }
         boolean otherPlaying;
