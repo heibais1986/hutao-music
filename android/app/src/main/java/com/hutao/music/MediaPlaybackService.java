@@ -142,6 +142,13 @@ public class MediaPlaybackService extends Service {
     private static volatile boolean sPlaying = false;
     // 自然播完与主动暂停分开：系统媒体会话在结束态应使用 STATE_STOPPED，通知也才能正确回到播放图标
     private static volatile boolean sEnded = false;
+    // 被系统打断、正在等待自动续播：此时没有声音，但「用户还想听歌」的意图仍在。
+    // 必须与 sPlaying 分开：sPlaying=false 有两种完全不同的含义——
+    //   1) 用户主动暂停 / 歌曲播完 → 意图结束，不该再出声；
+    //   2) 被别的 app 打断、正等着续播 → 意图仍在，需要继续保持进程存活，
+    //      否则国产 ROM 会在 App 静默后冻结进程，WebView 还没派发 pause 事件就被冻住，
+    //      续播链路根本没机会建立（这正是「打断后没法恢复」在国产 ROM 上的成因）。
+    private static volatile boolean sInterrupted = false;
     private static volatile long sPositionMs = 0;
     // 歌曲总时长（毫秒）：JS 传来，<=0 表示网页还没拿到 metadata。
     // 之前固定写 -1，系统媒体面板/原子岛进度环无法显示总时长，这里改为真实值。
@@ -701,16 +708,23 @@ public class MediaPlaybackService extends Service {
      */
     public static void pushState(Context ctx, String title, String artist, String album,
                                  String cover, boolean playing, long positionMs,
-                                 long durationMs, boolean superxEnabled, boolean ended) {
+                                 long durationMs, boolean superxEnabled, boolean ended,
+                                 boolean interrupted) {
         sTitle = title == null ? "" : title;
         sArtist = artist == null ? "" : artist;
         sAlbum = album == null ? "" : album;
         sCover = cover == null ? "" : cover;
         sPlaying = playing;
         sEnded = ended && !playing;
+        // 被打断且当前没在出声才算「等待续播」；正在出声时以 sPlaying 为准
+        sInterrupted = interrupted && !playing;
         sPositionMs = positionMs;
         sDurationMs = durationMs;
         sSuperxEnabled = superxEnabled;
+
+        // 播放意图变了：保活音轨与后台监督器都要跟着调整（否则 App 一旦被打断就静默下去，
+        // 会被国产 ROM 冻结进程，网页侧再也收不到中断信号）
+        MusicControlPlugin.onPlaybackIntentChanged();
 
         Intent intent = new Intent(ctx, MediaPlaybackService.class).setAction(ACTION_STATE);
         try {
@@ -723,6 +737,15 @@ public class MediaPlaybackService extends Service {
             // Android 12+ 从后台启动前台服务可能受限（服务未运行且无豁免条件）：
             // 此时没有音频在播放，通知不更新即可，回前台/继续播放时会再次推送
         }
+    }
+
+    /**
+     * 用户当前是否仍想听歌（播放意图）。
+     * 正在出声（sPlaying）或被系统打断、正等着续播（sInterrupted）都算。
+     * 原生侧据此决定：后台时要不要保持出声（保活），以及要不要启动后台监督器。
+     */
+    public static boolean isPlaybackIntended() {
+        return sPlaying || sInterrupted;
     }
 
     /** 服务在运行时收到状态推送以外的刷新需求时，主动更新已显示的通知 */

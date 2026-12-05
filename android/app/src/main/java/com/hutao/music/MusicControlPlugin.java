@@ -22,6 +22,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Log;
 
 /**
  * 播放控制桥接插件：网页 <-> Android 系统播控（通知栏/锁屏）的唯一通道。
@@ -38,6 +39,10 @@ import android.os.SystemClock;
  */
 @CapacitorPlugin(name = "MusicControl")
 public class MusicControlPlugin extends Plugin {
+
+    // 诊断日志标签：真机抓日志用 `adb logcat -s HutaoMusic`，
+    // 可定位「被其他 app 打断后卡在哪一环」（音频焦点 / 看门狗 / 对方播放状态）
+    private static final String TAG = "HutaoMusic";
 
     /** 当前实例：通知按钮的 PendingIntent 回到 Service 后，需要它把命令注入 WebView */
     private static volatile MusicControlPlugin instance;
@@ -92,9 +97,24 @@ public class MusicControlPlugin extends Plugin {
     // 立即续播会在用户刷视频的间隙反复抢播；持续静默满 5 秒才认定"对方真的结束了"。
     private static final long RESUME_WATCH_INTERVAL_MS = 1000;
     private static final long RESUME_WATCH_SILENCE_MS = 5000;
+    // 看门狗派发恢复指令后的「重派间隔」与「等待网页确认的总时长」：
+    // 后台恢复正是 WebView 最容易被厂商冻结的时段，这一发 eval 可能送不到网页
+    // （排队等解冻，或渲染进程已被回收）。原实现派发一次就彻底停机，
+    // 丢掉就再没有第二次机会 —— 表现为「被其他 app 打断后彻底没法恢复播放」。
+    // 现在改为周期性重派，直到网页恢复成功（网页会调 stopResumeWatch）或超时放弃。
+    private static final long RESUME_REDISPATCH_INTERVAL_MS = 3000;
+    private static final long RESUME_CONFIRM_TIMEOUT_MS = 20000;
+    // 看门狗的总时长上限：从本轮等待开始算起，超过就整体收工。
+    // 兜底场景是「网页反复拿不到焦点、只能靠看门狗反复派发」，
+    // 没有上限就会一直重试下去（保活音轨 + 周期 IPC），白白耗电。
+    private static final long RESUME_WATCH_MAX_DURATION_MS = 10 * 60 * 1000;
     private boolean resumeWatchRunning = false;
     private long resumeWatchSilenceStart = 0;
     private final Runnable resumeWatchRunnable = this::resumeWatchTick;
+    // 「已派发恢复指令、等待网页确认」的状态：
+    // resumeWatchConfirmUntil 为 0 表示还没派发过；非 0 表示正在等网页确认
+    private long resumeWatchConfirmUntil = 0;
+    private long resumeWatchLastDispatchAt = 0;
 
     // ===== 等待期间的保活（防止被厂商冻结） =====
     // 为什么光有上面的 Handler 轮询不够：vivo 等厂商会在应用退到后台且不再出声后的几秒到半分钟内，
@@ -109,17 +129,38 @@ public class MusicControlPlugin extends Plugin {
     // 音轨必须走提示音流而不是媒体流：看门狗靠 isMusicActive() 判断「对方是否还在出声」，
     // 它只看媒体流。走媒体流的话保活音轨自己就会被算成「有人在播」（实测即使每次探测前
     // 短暂暂停它，结果也不稳定），看门狗永远等不到静默，无法续播。
+    //
+    // 【1.6.8 关键改动】保活的存活条件从「正在等对方结束」扩展为「后台 + 用户还想听歌」。
+    // 原因：国产 ROM 是在 App 从有声变无声的那一刻开始冻结进程的，而「被别的 app 打断」
+    // 恰好制造了这个静默。若等到网页察觉中断才启保活，就晚了一步——WebView 可能还没
+    // 派发 pause 事件就被冻住，续播意图根本没建立，前面的门控续播链路完全没机会跑。
+    // 只要后台还在听歌就一直保持出声，冻结就不会发生，网页侧也就能正常收到中断信号。
     private static final int SILENT_SAMPLE_RATE = 44100;
     // 循环缓冲长度：静态模式下由系统底层直接循环播放，应用层不需要持续写入，没有 CPU 开销
     private static final int SILENT_DURATION_MS = 100;
-    // 保活时长上限：长时间无人理睬时不再占着音频通道耗电。
+    // 「等对方结束」这一轮保活的时长上限：长时间无人理睬时不再占着音频通道耗电。
     // 到点只收掉保活，看门狗继续运行（没被冻结的设备上仍能自动续播）
     private static final long RESUME_KEEPALIVE_MAX_MS = 30 * 60 * 1000L;
     private AudioTrack keepAliveTrack;
     // 本轮等待的起始时间：用于判断保活是否超时
     private long resumeWatchStartedAt = 0;
-    // WebView 所在页面是否可见：前台不存在被冻结的问题，只在后台等待时才需要保活
+    // WebView 所在页面是否可见：前台不存在被冻结的问题，只在后台才需要保活
     private boolean webViewForeground = true;
+
+    // ===== 后台播放监督器 =====
+    // 为什么需要：前面那套「网页侧检测中断 → 建立续播意图 → 原生看门狗等待」的链路，
+    // 前提是网页真的收到了「媒体被系统暂停」的信号。但国产 ROM 会在 App 静默后冻结进程，
+    // 冻结可能抢在 pause 事件派发之前——此时网页侧完全不知情，续播意图根本没建立。
+    // 这里由原生侧独立判断：「我们仍处于播放意图状态，但系统里已经没有任何媒体在出声」
+    // → 说明本应用的媒体确实被系统停掉了 → 直接派发恢复指令，不依赖网页是否收到事件。
+    // 判据用的是系统播放状态（isMusicActive 只统计处于 STARTED 的媒体播放器），
+    // 所以网络卡顿、缓冲、断流都不会误判——那些情况下播放器状态仍是 STARTED。
+    private static final long BG_SUPERVISOR_INTERVAL_MS = 2000;
+    // 连续多少个周期都没人出声才判定「确实被停掉了」：留出缓冲/切歌间隙的容错
+    private static final int BG_SUPERVISOR_SILENT_TICKS = 3;
+    private boolean bgSupervisorRunning = false;
+    private int bgSilentTicks = 0;
+    private final Runnable bgSupervisorRunnable = this::bgSupervisorTick;
 
     // WebView 里的媒体起播时 Chromium 会以自己的客户端再申请一次焦点，把本插件的请求顶掉，
     // 而 Chromium 在媒体暂停后仍长期保留自己的焦点条目。下次播放前若本插件重新申请，
@@ -143,6 +184,8 @@ public class MusicControlPlugin extends Plugin {
         boolean granted = focusChange == AudioManager.AUDIOFOCUS_GAIN;
         boolean transientLoss = focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
                 || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK;
+        Log.i(TAG, "音频焦点变化 focusChange=" + focusChange + " generation=" + generation
+                + " granted=" + granted + " transient=" + transientLoss);
         synchronized (this) {
             // 代次不一致 = 已放弃请求的迟到回调，绝不能碰当前请求的状态
             if (generation != focusGeneration) return;
@@ -191,6 +234,7 @@ public class MusicControlPlugin extends Plugin {
             playbackActive = false;
             // 网页已不存在，续播看门狗与保活音轨一并收掉
             stopResumeWatchLocked();
+            stopBackgroundWatchLocked();
             abandonAudioFocusLocked();
         }
         if (instance == this) instance = null;
@@ -202,17 +246,17 @@ public class MusicControlPlugin extends Plugin {
     protected void handleOnStart() {
         webViewForeground = true;
         synchronized (this) {
-            stopKeepAliveLocked();
+            syncBackgroundWatchLocked();
         }
         super.handleOnStart();
     }
 
-    // 页面退到后台（含锁屏）：若正在等待打断方结束，开始保活，防止稍后被厂商冻结
+    // 页面退到后台（含锁屏）：只要用户还想听歌就保持出声，避免被厂商冻结进程
     @Override
     protected void handleOnStop() {
         webViewForeground = false;
         synchronized (this) {
-            if (resumeWatchRunning) startKeepAliveLocked();
+            syncBackgroundWatchLocked();
         }
         super.handleOnStop();
     }
@@ -467,6 +511,8 @@ public class MusicControlPlugin extends Plugin {
             // 不是本进程的首次申请时延迟回包：让系统发给 Chromium 旧条目的「永久失去焦点」
             // 先被主线程处理完，前端再 play()，否则那个迟到的回调会暂停刚起播的媒体
             // （见 FOCUS_RESOLVE_DELAY_MS 注释）。延迟期间用户若已暂停/切歌，前端会用序号丢弃这个结果。
+            Log.i(TAG, "申请音频焦点 status=" + status + " granted=" + audioFocusGranted
+                    + " delayed=" + audioFocusDelayed + " 首次=" + !focusRequestedBefore);
             if (focusRequestedBefore) {
                 mainHandler.postDelayed(() -> call.resolve(result), FOCUS_RESOLVE_DELAY_MS);
             } else {
@@ -477,12 +523,44 @@ public class MusicControlPlugin extends Plugin {
     }
 
     /**
+     * 当前是否有「别的应用」正在出声。
+     *
+     * 判据（只能用公开 SDK 里的 API）：
+     * - getMode() != MODE_NORMAL：通话 / 铃声；
+     * - isMusicActive()：媒体流上有活跃播放。系统内部按 PLAYER_STATE_STARTED 判定，
+     *   暂停中的播放器不算——所以本应用被系统暂停后它会正确地变 false，
+     *   不会因为「自己的播放器条目还挂着」而一直为 true。
+     *
+     * 说明：曾想用 getActivePlaybackConfigurations() 逐个播放器判断「是不是别的 app」，
+     * 但 AudioPlaybackConfiguration 的 getUid() / getPlayerState() 在公开 SDK 里是 @hide，
+     * 编译期不可用；剩下的 getAudioAttributes() 无法区分「暂停但仍登记」与「真在播」，
+     * 贸然使用反而会把暂停中的其它播放器算成「有人在播」而永远等下去，
+     * 比不修更糟，故维持原判据。
+     */
+    private boolean isOtherAppPlayingNow() {
+        ensureAudioManager();
+        if (audioManager == null) {
+            // 拿不到音频服务时保守当作「有人在播」，宁可不自动续播也不抢声
+            return true;
+        }
+        try {
+            // 通话 / 铃声：系统不在 NORMAL 模式
+            if (audioManager.getMode() != AudioManager.MODE_NORMAL) return true;
+            // 媒体流上有活跃播放
+            return audioManager.isMusicActive();
+        } catch (Exception e) {
+            // 查询失败不猜测，保守当作「仍有人播放」，下一轮再试
+            return true;
+        }
+    }
+
+    /**
      * 查询当前是否有其他应用正在占用媒体音频（本应用媒体处于暂停态时调用才有意义）。
      * 用途：自动续播前的安全检查。后台冻结（vivo 等厂商会冻结后台进程）会导致
      * 音频焦点回调丢失，前端的"已获焦"标志不可信；此时以系统真实播放状态为准：
      * - 没有其他应用出声 → 焦点事实上已归还，可以安全续播；
      * - 仍有应用在出声（通话/其他视频音乐）→ 不能抢回焦点，等对方结束后再续播。
-     * 检测项：isMusicActive()（STREAM_MUSIC 上有活跃播放）+ 通话模式（getMode() != NORMAL）。
+     * 检测项：isOtherAppPlayingNow()（媒体流有活跃播放 + 非正常音频模式即通话/铃声）。
      */
     @PluginMethod
     public void isOtherAppPlaying(PluginCall call) {
@@ -495,11 +573,8 @@ public class MusicControlPlugin extends Plugin {
                 call.resolve(guard);
                 return;
             }
-            ensureAudioManager();
-            // 拿不到 AudioManager 时保守当作「仍有人在播」，宁可不自动续播也不抢声
-            boolean playing = audioManager == null
-                    || audioManager.isMusicActive()
-                    || audioManager.getMode() != AudioManager.MODE_NORMAL;
+            boolean playing = isOtherAppPlayingNow();
+            Log.i(TAG, "isOtherAppPlaying → " + playing);
             JSObject result = new JSObject();
             result.put("playing", playing);
             call.resolve(result);
@@ -518,6 +593,7 @@ public class MusicControlPlugin extends Plugin {
      */
     @PluginMethod
     public void startResumeWatch(PluginCall call) {
+        Log.i(TAG, "启动续播看门狗");
         synchronized (this) {
             // 耳机断开后的抑制窗口内不启动续播看门狗，避免它在网页暂停命令到达前恢复播放
             if (isHeadsetResumeGuardActive()) {
@@ -529,8 +605,6 @@ public class MusicControlPlugin extends Plugin {
             if (!resumeWatchRunning) {
                 resumeWatchStartedAt = SystemClock.elapsedRealtime();
                 resumeWatchRunning = true;
-                // 页面在后台才需要保活（见保活段首的说明）
-                if (!webViewForeground) startKeepAliveLocked();
             }
             resumeWatchSilenceStart = 0;
             mainHandler.removeCallbacks(resumeWatchRunnable);
@@ -538,6 +612,8 @@ public class MusicControlPlugin extends Plugin {
             // 进入等待说明媒体是被别的声音打断的：Chromium 的焦点条目多半已被系统移除，
             // 之后续播前需要重新申请（电话等场景仍靠「延迟获焦」判断）
             webViewHoldsFocus = false;
+            // 等待期间本应用不出声，必须保活防止被国产 ROM 冻结
+            syncBackgroundWatchLocked();
         }
         call.resolve();
     }
@@ -545,6 +621,7 @@ public class MusicControlPlugin extends Plugin {
     /** 停止看门狗：用户主动暂停、切歌、恢复成功等场景由前端调用 */
     @PluginMethod
     public void stopResumeWatch(PluginCall call) {
+        Log.i(TAG, "停止续播看门狗");
         synchronized (this) {
             stopResumeWatchLocked();
         }
@@ -555,23 +632,102 @@ public class MusicControlPlugin extends Plugin {
     private void stopResumeWatchLocked() {
         resumeWatchRunning = false;
         resumeWatchSilenceStart = 0;
+        // 「等待网页确认」状态一并作废：看门狗停了就不再等待确认
+        resumeWatchConfirmUntil = 0;
+        resumeWatchLastDispatchAt = 0;
         mainHandler.removeCallbacks(resumeWatchRunnable);
-        stopKeepAliveLocked();
+        // 保活不能在这里无条件收掉：后台播放期间保活是「防冻结」的主力，
+        // 是否继续由播放意图决定，重新走一次同步即可
+        syncBackgroundWatchLocked();
     }
 
     /**
-     * 开始保活（原因见保活段首的说明）；调用方需已持有 this 锁。
-     * 只在「正在等待 + 未超时」时真正启动，其余情况先清干净。
+     * 同步「后台相关」的两件事：保活音轨 + 后台监督器。
+     *
+     * 保活（防冻结）：后台 且 用户还想听歌 → 保持一段静音输出。
+     * 这是国产 ROM 上「被打断后无法恢复」的关键防线——ROM 会在 App 静默后冻结进程，
+     * 只要 App 还在出声就不会被冻结，网页侧也就能正常收到中断信号并建立续播意图。
+     *
+     * 后台监督器：后台 且 用户还想听歌 → 周期检查「系统里还有没有别的媒体在出声」，
+     * 连续几个周期都没人出声就说明本应用的媒体被系统停掉了，原生侧直接派发恢复指令，
+     * 不依赖网页是否收到了 pause 事件。
+     *
+     * 调用方需已持有 this 锁。
      */
-    private void startKeepAliveLocked() {
-        if (!resumeWatchRunning
-                || SystemClock.elapsedRealtime() - resumeWatchStartedAt >= RESUME_KEEPALIVE_MAX_MS) {
-            stopKeepAliveLocked();
-            return;
+    private void syncBackgroundWatchLocked() {
+        boolean background = !webViewForeground;
+        boolean intendPlay = MediaPlaybackService.isPlaybackIntended();
+
+        // --- 后台监督器 ---
+        if (background && intendPlay) {
+            if (!bgSupervisorRunning) {
+                bgSupervisorRunning = true;
+                bgSilentTicks = 0;
+                mainHandler.removeCallbacks(bgSupervisorRunnable);
+                mainHandler.postDelayed(bgSupervisorRunnable, BG_SUPERVISOR_INTERVAL_MS);
+            }
+        } else {
+            bgSupervisorRunning = false;
+            bgSilentTicks = 0;
+            mainHandler.removeCallbacks(bgSupervisorRunnable);
         }
-        if (keepAliveTrack == null) {
-            keepAliveTrack = createSilentTrack();
+
+        // --- 保活音轨 ---
+        // 「等对方结束」这一轮等待同样需要保活（等待期间 App 也不出声，同样会被冻结）；
+        // 这一轮额外受 RESUME_KEEPALIVE_MAX_MS 约束，避免长时间无人理睬还占着音频通道。
+        boolean waitingKeepAlive = resumeWatchRunning
+                && SystemClock.elapsedRealtime() - resumeWatchStartedAt < RESUME_KEEPALIVE_MAX_MS;
+        if (background && (intendPlay || waitingKeepAlive)) {
+            startKeepAliveTrackLocked();
+        } else {
+            stopKeepAliveTrackLocked();
         }
+    }
+
+    // 彻底停掉后台相关的一切（插件销毁时调用）；调用方需已持有 this 锁
+    private void stopBackgroundWatchLocked() {
+        bgSupervisorRunning = false;
+        bgSilentTicks = 0;
+        mainHandler.removeCallbacks(bgSupervisorRunnable);
+        stopKeepAliveTrackLocked();
+    }
+
+    /**
+     * 后台监督器每 2 秒跑一次：
+     * 「我们仍想听歌，但系统里已经没有任何媒体在出声」持续几个周期 → 判定本应用的媒体
+     * 确实被系统停掉了 → 派发恢复指令给网页。
+     *
+     * 为什么要在原生侧做：国产 ROM 冻结进程时，网页可能还没派发「媒体被暂停」的 pause
+     * 事件就被冻住，网页侧完全不知情，这条链路只能由原生侧兜底。
+     * 为什么不会误判：isMusicActive() 统计的是处于 STARTED 状态的媒体播放器，
+     * 网络卡顿/缓冲/断流时播放器状态仍是 STARTED，不会被当成「没人出声」。
+     */
+    private void bgSupervisorTick() {
+        synchronized (this) {
+            if (!bgSupervisorRunning) return;
+        }
+        boolean dispatch = false;
+        if (isHeadsetResumeGuardActive()) {
+            // 耳机断开后的抑制窗口内不插手：这一轮是用户主动暂停，不是系统打断
+            synchronized (this) { bgSilentTicks = 0; }
+        } else if (isOtherAppPlayingNow()) {
+            // 还有别的应用在出声：不是我们该出手的时候，等它结束
+            synchronized (this) { bgSilentTicks = 0; }
+        } else {
+            int ticks;
+            synchronized (this) {
+                ticks = ++bgSilentTicks;
+                if (ticks >= BG_SUPERVISOR_SILENT_TICKS) {
+                    bgSilentTicks = 0;
+                    dispatch = true;
+                }
+            }
+        }
+        if (dispatch) {
+            Log.i(TAG, "后台监督器：播放意图仍在但系统已无任何媒体出声，派发恢复指令");
+            dispatchToWeb("mediaStopped");
+        }
+        mainHandler.postDelayed(bgSupervisorRunnable, BG_SUPERVISOR_INTERVAL_MS);
     }
 
     /**
@@ -618,8 +774,8 @@ public class MusicControlPlugin extends Plugin {
         }
     }
 
-    // 收掉保活：续播、用户暂停、回到前台或保活超时；调用方需已持有 this 锁
-    private void stopKeepAliveLocked() {
+    // 收掉保活音轨：续播成功、用户暂停、回到前台或不再需要保活时；调用方需已持有 this 锁
+    private void stopKeepAliveTrackLocked() {
         AudioTrack track = keepAliveTrack;
         keepAliveTrack = null;
         if (track == null) return;
@@ -628,6 +784,13 @@ public class MusicControlPlugin extends Plugin {
             track.release();
         } catch (Exception ignored) {
             // 释放失败不影响后续流程
+        }
+    }
+
+    // 启动保活音轨（已存在则复用）；调用方需已持有 this 锁
+    private void startKeepAliveTrackLocked() {
+        if (keepAliveTrack == null) {
+            keepAliveTrack = createSilentTrack();
         }
     }
 
@@ -640,44 +803,72 @@ public class MusicControlPlugin extends Plugin {
                 stopResumeWatchLocked();
                 return;
             }
-            // 保活超时：只收掉保活，看门狗本身继续（见 RESUME_KEEPALIVE_MAX_MS）
-            if (keepAliveTrack != null
-                    && SystemClock.elapsedRealtime() - resumeWatchStartedAt >= RESUME_KEEPALIVE_MAX_MS) {
-                stopKeepAliveLocked();
+            // 本轮等待已超时：整体收工，不再重试（断点由网页落盘，用户可手动播放）
+            if (SystemClock.elapsedRealtime() - resumeWatchStartedAt >= RESUME_WATCH_MAX_DURATION_MS) {
+                Log.i(TAG, "看门狗总时长超时，停止自动续播");
+                stopResumeWatchLocked();
+                return;
             }
+            // 保活的存废统一由 syncBackgroundWatchLocked 裁决（后台播放意图 + 等待时长上限），
+            // 这里同步一次：等待超时后不再占着音频通道，看门狗本身继续跑
+            syncBackgroundWatchLocked();
         }
-        boolean otherPlaying;
-        try {
-            otherPlaying = audioManager.isMusicActive()
-                    || audioManager.getMode() != AudioManager.MODE_NORMAL;
-        } catch (Exception e) {
-            otherPlaying = true; // 查询失败保守等待，下一轮再试
-        }
+        // 对方是否还在出声：用统一判据（媒体流 + 通话模式 + 其它应用的非媒体流播放器）
+        boolean otherPlaying = isOtherAppPlayingNow();
+        long now = SystemClock.elapsedRealtime();
         if (otherPlaying) {
             synchronized (this) {
                 resumeWatchSilenceStart = 0;
+                // 对方又开始出声：撤销「等待网页确认」，回到正常等待
+                resumeWatchConfirmUntil = 0;
+                resumeWatchLastDispatchAt = 0;
             }
             mainHandler.postDelayed(resumeWatchRunnable, RESUME_WATCH_INTERVAL_MS);
             return;
         }
         long silenceStart;
         synchronized (this) {
-            if (resumeWatchSilenceStart == 0) resumeWatchSilenceStart = SystemClock.elapsedRealtime();
+            if (resumeWatchSilenceStart == 0) resumeWatchSilenceStart = now;
             silenceStart = resumeWatchSilenceStart;
         }
-        if (SystemClock.elapsedRealtime() - silenceStart < RESUME_WATCH_SILENCE_MS) {
+        if (now - silenceStart < RESUME_WATCH_SILENCE_MS) {
             mainHandler.postDelayed(resumeWatchRunnable, RESUME_WATCH_INTERVAL_MS);
             return;
         }
         // 持续静默满 5 秒：打断方确认结束。派发 granted=true 让前端走门控恢复，
         // 门控里的 isOtherAppPlaying 会再做一次最终确认，避免派发与恢复之间的竞态。
+        //
+        // 【修复】不再「派发一次就彻底停机」：后台恢复正是 WebView 最容易被厂商冻结的时段，
+        // 这一发 eval 可能送不到网页（排队等解冻，或渲染进程已被回收），
+        // 丢掉就再没有第二次机会 —— 表现为「被其他 app 打断后彻底没法恢复播放」。
+        // 现在进入「等待网页确认」状态：每隔 RESUME_REDISPATCH_INTERVAL_MS 重派一次，
+        // 直到网页恢复成功（网页会调 stopResumeWatch）或超过 RESUME_CONFIRM_TIMEOUT_MS 仍无响应。
+        boolean dispatch = false;
         synchronized (this) {
-            stopResumeWatchLocked();
+            if (resumeWatchConfirmUntil == 0) {
+                resumeWatchConfirmUntil = now + RESUME_CONFIRM_TIMEOUT_MS;
+                resumeWatchLastDispatchAt = 0;
+            }
+            if (now - resumeWatchLastDispatchAt >= RESUME_REDISPATCH_INTERVAL_MS) {
+                resumeWatchLastDispatchAt = now;
+                dispatch = true;
+            }
+            if (now > resumeWatchConfirmUntil) {
+                // 网页长时间没有确认（可能已被冻结/销毁）：放弃自动续播，
+                // 断点已由网页落盘，用户回到 App 手动播放即可
+                Log.i(TAG, "看门狗等待网页确认超时，放弃自动续播");
+                stopResumeWatchLocked();
+                return;
+            }
         }
-        JSObject arg = new JSObject();
-        arg.put("granted", true);
-        arg.put("transient", true);
-        dispatchToWeb("audioFocusChange", arg);
+        if (dispatch) {
+            Log.i(TAG, "看门狗检测到对方静默，派发恢复指令（等待网页确认）");
+            JSObject arg = new JSObject();
+            arg.put("granted", true);
+            arg.put("transient", true);
+            dispatchToWeb("audioFocusChange", arg);
+        }
+        mainHandler.postDelayed(resumeWatchRunnable, RESUME_WATCH_INTERVAL_MS);
     }
 
     // 同步释放本插件持有的焦点；调用方必须已持有 this 锁，避免与焦点回调并发破坏状态。
@@ -709,6 +900,7 @@ public class MusicControlPlugin extends Plugin {
      *      / duration（秒，1.1.0 新增：用于系统媒体面板与原子岛的总时长）
      *      / superxEnabled（布尔，1.1.0 新增：vivo 原子岛开关，缺省视为开）。
      *      / ended（布尔，1.2.1 新增：自然播完，用于系统 STOPPED 状态，缺省为 false）。
+     *      / interrupted（布尔，1.6.8 新增：被系统打断、正等待自动续播，缺省为 false）。
      * 新增参数都可选：旧版网页不传时按保守默认值处理，不会抛异常。
      */
     @PluginMethod
@@ -718,11 +910,26 @@ public class MusicControlPlugin extends Plugin {
                     str(call, "title"), str(call, "artist"), str(call, "album"),
                     str(call, "cover"), bool(call, "playing"), secondsToMs(call),
                     secondsOf(call, "duration"), boolDefaultTrue(call, "superxEnabled"),
-                    bool(call, "ended"));
+                    bool(call, "ended"), bool(call, "interrupted"));
             call.resolve(new JSObject());
         } catch (Exception e) {
             call.reject("updateState failed: " + e.getMessage());
         }
+    }
+
+    /**
+     * 网页推送播放状态后由 MediaPlaybackService 调用：播放意图（正在出声 / 被打断待续播）
+     * 可能变了，保活音轨与后台监督器都要跟着调整。
+     * 走主线程 + 异步，避免与服务侧的调用形成锁嵌套。
+     */
+    public static void onPlaybackIntentChanged() {
+        MusicControlPlugin p = instance;
+        if (p == null) return;
+        p.mainHandler.post(() -> {
+            synchronized (p) {
+                p.syncBackgroundWatchLocked();
+            }
+        });
     }
 
     /** 停止播放：收起常驻通知并释放唤醒锁（服务随之退出前台状态） */
@@ -771,7 +978,7 @@ public class MusicControlPlugin extends Plugin {
 
     /**
      * 原生 → JS：把通知按钮 / 锁屏 / 线控 / 音频焦点命令注入网页执行。
-     * @param cmd play | pause | playPause | next | prev | seek | audioFocusChange | headsetDisconnect
+     * @param cmd play | pause | playPause | next | prev | seek | audioFocusChange | headsetDisconnect | mediaStopped
      * @param arg 数字位置，或原生构造的 JSObject（只含布尔值，不拼接外部字符串）
      */
     public static void dispatchToWeb(String cmd, long arg) {
@@ -821,6 +1028,7 @@ public class MusicControlPlugin extends Plugin {
             case "seek":
             case "audioFocusChange":
             case "headsetDisconnect":
+            case "mediaStopped":
                 return cmd;
             default:
                 return "noop";

@@ -69,6 +69,8 @@ export function superxEnabled() {
  * @param {string} s.cover    封面绝对地址（http/https，原生负责下载）
  * @param {boolean} s.playing 是否正在播放
  * @param {boolean} s.ended   是否自然播完（与主动暂停区分，供系统媒体会话使用）
+ * @param {boolean} s.interrupted 是否被系统打断、正在等待自动续播（1.6.8 新增）。
+ *   原生据此判断「用户还想听歌」：后台时保持出声以防被国产 ROM 冻结进程。
  * @param {number} s.position 当前进度（秒）
  * @param {number} s.duration 总时长（秒，可缺省；metadata 未就绪时为 NaN/Infinity，原生按未知处理）
  */
@@ -82,6 +84,8 @@ export function nativeUpdateState(s) {
   if (!/^https?:\/\//i.test(cover)) cover = ''
   const playing = !!s.playing
   const ended = !!s.ended && !playing
+  // 被打断且当前没在出声时才算「等待续播」；正在出声时以 playing 为准
+  const interrupted = !!s.interrupted && !playing
   const title = s.title || ''
   const artist = s.artist || ''
   const album = s.album || ''
@@ -91,7 +95,8 @@ export function nativeUpdateState(s) {
   const superx = superxEnabled()
   // 签名不含进度：播放中进度每秒变化，纳入会导致通知每秒重建
   // 结束态也纳入签名：必须突破进度节流，立即把状态栏图标和系统媒体会话切到停止态
-  const signature = `${title}|${artist}|${album}|${cover}|${playing}|${ended}|${duration}|${superx}`
+  // interrupted 同样纳入签名：被打断/恢复的切换必须立刻让原生知道，否则保活会停错时机
+  const signature = `${title}|${artist}|${album}|${cover}|${playing}|${ended}|${interrupted}|${duration}|${superx}`
   const now = Date.now()
   const keyChanged = signature !== lastSignature
   // 节流：内容未变时最多每 15 秒同步一次进度（用于锁屏/系统面板的时间位置），内容变了立刻推
@@ -106,6 +111,7 @@ export function nativeUpdateState(s) {
     cover,
     playing,
     ended,
+    interrupted,
     position: Number(s.position) || 0,
     duration,
     superxEnabled: superx

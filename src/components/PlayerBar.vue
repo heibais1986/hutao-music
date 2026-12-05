@@ -481,6 +481,15 @@ let explicitPlayRetried = false
 const EXPLICIT_PLAY_GUARD_MS = 1500
 const RESUME_RETRY_DELAYS = [600, 1400, 3000, 5000]
 const RESUME_MAX_ATTEMPTS = 10
+// 「等系统归还焦点」的兜底重试：
+// 系统通常在对方彻底放弃焦点后把焦点还给本应用；但对方若只是暂停却仍持有焦点
+// （不少视频/音乐应用如此），焦点可能一直不回来，等待就成了死路，
+// 表现为「被其他 app 打断后再也恢复不了播放」。这里每 3 秒重新走一次门控：
+// 确认对方确实不再出声就重新申请焦点并播放，否则继续等。
+const RESUME_WAIT_RETRY_MS = 3000
+const RESUME_WAIT_MAX_RETRIES = 20
+let resumeWaitTimer = null
+let resumeWaitRetries = 0
 let unregisterMiniSpec = null
 // 网页版「耳机/蓝牙断开」监听的卸载函数（App 内由原生插件负责，返回空函数）
 let unwatchHeadset = null
@@ -635,9 +644,18 @@ function clearInterruptionResume() {
     clearTimeout(resumeStableTimer)
     resumeStableTimer = null
   }
+  // 「等系统归还焦点」的兜底重试一并作废：续播意图已清，重试没有意义
+  if (resumeWaitTimer) {
+    clearTimeout(resumeWaitTimer)
+    resumeWaitTimer = null
+  }
+  resumeWaitRetries = 0
   stopResumePolling()
   // 原生看门狗同步停止：续播意图已不存在，后台不再需要等待打断方结束
   if (isNativeApp()) nativeStopResumeWatch()
+  // 把「续播意图已清除」同步给原生：它据此决定后台还要不要保持出声保活。
+  // 不通知的话原生会一直以为用户还想听歌，白白占着音频通道耗电。
+  pushNativeState()
 }
 
 // 停止"等其他应用出声结束"的轮询
@@ -719,12 +737,31 @@ async function playAudio() {
     if (seq !== loadSeq || focusSeq !== nativeFocusRequestSeq) return 'stale'
     if (!focus.granted) {
       nativeAudioFocusGranted = false
-      if (!focus.delayed) {
+      // 【修复】系统拒绝焦点时不再直接清掉续播意图。
+      // 原实现调用 clearInterruptionResume()，把续播意图连同原生看门狗一起拆掉，
+      // 此后再没有任何东西会触发续播 —— 表现为「被其他 app 打断后就再也恢复不了，
+      // 只能手动点播放」。Android 16 上系统拒绝（而不是延迟授予）焦点的概率更高，
+      // 一旦拒绝就彻底断链是这里最主要的死路。
+      // 现在：续播场景下保留意图并继续等待，看门狗会在对方静默后再次唤醒本流程；
+      // 只有用户主动操作（暂停/切歌）才允许清除意图。
+      const resumePending = resumeAfterInterruption
+      if (!focus.delayed && !resumePending) {
         clearInterruptionResume()
         if (store.isPlaying) store.isPlaying = false
         pushNativeState()
         return 'focus-denied'
       }
+      if (!focus.delayed) {
+        console.log('[hutao] 焦点被拒但处于续播场景，保留续播意图并等待看门狗')
+        startResumePolling()
+        nativeStartResumeWatch()
+      }
+      // 延迟获焦（或被拒但仍在等待）：系统说「稍后给焦点」。
+      // 若正处于自动续播场景，必须挂上兜底重试——对方若一直不放弃焦点，
+      // 系统的 AUDIOFOCUS_GAIN 回调就永远不来，等待会变成死路。
+      // 这里统一在 playAudio 内部收口：本函数既可能被续播流程直接调用，
+      // 也可能被 store.isPlaying 的监听器调用，两条路径都要能兜住。
+      if (resumePending) scheduleResumeWaitRetry()
       return 'waiting'
     }
     nativeAudioFocusGranted = true
@@ -757,6 +794,11 @@ function onAudioPlay() {
   // 当成主动暂停吞掉，表现为被打断后不自动续播。
   intentionalPausePending = false
   if (!store.isPlaying) store.isPlaying = true
+  // 媒体确实起播：原生看门狗的使命（等待打断方结束）已经完成，立刻停掉。
+  // 不能等下面的 800ms 稳定期——后台时该定时器会被 Chromium 节流到秒级甚至分钟级，
+  // 看门狗会在这段时间里反复向网页派发恢复指令，白白消耗 IPC 与电量。
+  // 续播意图本身仍由下面的稳定期负责清除（避免刚恢复就再次被打断时过早判定成功）。
+  if (resumeAfterInterruption && isNativeApp()) nativeStopResumeWatch()
   if (resumeAfterInterruption && !resumeStableTimer) {
     // 焦点刚恢复时 play 可能立刻再次被打断，延迟确认，避免过早清除重试标记
     resumeStableTimer = setTimeout(() => {
@@ -816,6 +858,7 @@ function onAudioPause() {
 function handleInterruptedPause() {
   // 媒体元素被系统暂停时 Pinia 可能仍为 true；以真实 pause 事件为准立即同步 UI 与通知
   if (!markPlaybackInterrupted()) return
+  console.log('[hutao] 媒体被打断，建立续播意图')
   // 不按缓存的「是否临时丢焦」决定续播还是放弃（见 nativeFocusRequestSeq 处说明）：
   // 一律进入门控续播——对方仍在出声就等待，对方已停才续播，通话中不会抢声音。
   if (isNativeApp()) resumeInterruptedAudio()
@@ -862,6 +905,34 @@ function scheduleInterruptionResume() {
   }, delay)
 }
 
+/**
+ * 「等系统归还焦点」的兜底重试。
+ *
+ * 为什么需要：playAudio() 返回 waiting（系统说「稍后给你焦点」）后，前端只能干等系统的
+ * AUDIOFOCUS_GAIN 回调。但焦点归还是有条件的——对方必须**放弃**焦点；若对方只是暂停却仍
+ * 持有焦点（不少视频/音乐应用暂停后仍占着焦点），系统不会归还，等待就变成了死路，
+ * 表现为「被其他 app 打断后再也恢复不了播放，必须切回 App 手动点」。
+ * 这里定时重新走一次门控：确认对方确实不出声了就重新申请焦点并播放。
+ */
+function scheduleResumeWaitRetry() {
+  if (resumeWaitTimer) return
+  resumeWaitTimer = setTimeout(() => {
+    resumeWaitTimer = null
+    if (!resumeAfterInterruption) return
+    // 媒体已经在播说明已经恢复，不必重试
+    if (audio && !audio.paused && !audio.ended && !audio.error) return
+    if (resumeWaitRetries >= RESUME_WAIT_MAX_RETRIES) {
+      // 反复拿不到焦点：放弃自动续播（断点已落盘，用户可手动播放），
+      // 同时把原生看门狗留着兜底——它会在对方真正静默后再次派发恢复指令
+      console.log('[hutao] 等待焦点重试次数用尽，交给原生看门狗兜底')
+      nativeStartResumeWatch()
+      return
+    }
+    resumeWaitRetries++
+    resumeInterruptedAudio(true)
+  }, RESUME_WAIT_RETRY_MS)
+}
+
 // 从保存的断点继续播放。恢复前先做安全检查：系统里是否还有其他应用在出声？
 // 原因：vivo 等厂商会冻结后台进程，音频焦点的 GAIN 回调可能丢失，"已获焦"标志过期不可信；
 // 若此时还有通话/视频在播就贸然申请焦点，会把对方打断。因此：
@@ -893,6 +964,7 @@ async function resumeInterruptedAudio(focusReturned = false) {
     // 此时再走 playAudio 会重新申请焦点，把 Chromium 刚拿到的焦点顶掉，
     // 刚恢复的媒体随即又被系统暂停，所以这里与函数入口一样再确认一次。
     if (audio.src && !audio.paused && !audio.ended && !audio.error) return
+    console.log('[hutao] 续播门控检查：对方仍在出声 =', !!(other && other.playing))
     if (other && other.playing) {
       nativeAudioFocusGranted = false
       startResumePolling()
@@ -914,6 +986,7 @@ async function resumeInterruptedAudio(focusReturned = false) {
   resumeAudio()
   if (store.isPlaying) {
     playAudio().then(status => {
+      // 'waiting'（延迟获焦）的兜底重试已在 playAudio 内部统一挂好，这里不重复处理
       if (status !== 'failed' || !resumeAfterInterruption) return
       store.isPlaying = false
       pushNativeState()
@@ -935,6 +1008,8 @@ function markPlaybackInterrupted() {
   if (!store.isPlaying && !resumeAfterInterruption) return false
   store.currentTime = audio.currentTime
   resumeAfterInterruption = true
+  // 新一轮中断：重置「等焦点」的重试预算
+  resumeWaitRetries = 0
   if (resumeStableTimer) {
     clearTimeout(resumeStableTimer)
     resumeStableTimer = null
@@ -953,6 +1028,7 @@ function onNativeAudioFocusChange(change) {
   nativeFocusRequestSeq++
   const granted = typeof change === 'object' && change !== null ? !!change.granted : !!change
   nativeAudioFocusGranted = granted
+  console.log('[hutao] 收到原生焦点回调 granted =', granted)
   // 丢焦时也刷新通知：此刻的播放态以 pause 事件同步过的 store 为准
   if (!granted) pushNativeState()
   // 「想播但媒体已停」统一建立续播意图并交给门控续播，获焦与丢焦两种回调共用：
@@ -1157,6 +1233,9 @@ function pushNativeState() {
     playing: store.isPlaying,
     // audio.ended 才能区分“自然播完”和“用户暂停”，原生据此切 STOPPED/PAUSED 及状态栏图标
     ended: !!audio?.ended,
+    // 被系统打断、正等着自动续播：原生据此判断「用户还想听歌」，
+    // 后台时保持出声防止被国产 ROM 冻结进程（冻结会抢在 pause 事件之前，网页就收不到中断信号了）
+    interrupted: resumeAfterInterruption,
     // 元数据未就绪时 audio.currentTime 还是 0，用已恢复的 store.currentTime 兜底，
     // 避免通知栏/锁屏在后台恢复瞬间把进度显示成 0。
     position: audio && audio.readyState > 0 ? audio.currentTime : store.currentTime,
@@ -1192,6 +1271,41 @@ function handleHeadsetDisconnect() {
   nativeClearHeadsetPause()
 }
 
+/**
+ * 原生侧确认「系统里已经没有任何媒体在出声」，但本应用仍处于「用户想听歌」状态。
+ *
+ * 触发来源：原生后台监督器。国产 ROM 会在 App 静默后用 cgroup 冻结进程，冻结可能抢在
+ * WebView 派发「媒体被暂停」的 pause 事件之前——网页侧完全不知情，
+ * 「检测中断 → 建立续播意图 → 门控续播」那条链路根本没机会跑。
+ * 原生侧能独立判断「我们还想听歌，但系统里已经没人出声」，所以由它来兜底。
+ *
+ * 处理：不管媒体元素自称什么状态，都强制走一次「重新出声」：
+ * - 元素已是暂停态：走正常的中断续播路径；
+ * - 元素自称在播（Chromium 只挂起了输出、没把元素置为 paused）：play() 对「在播」的
+ *   元素是空操作（不会重新出声），必须先 pause 再 play。
+ */
+function handleNativeMediaStopped() {
+  if (!store.currentSong || !audio) return
+  // 用户已主动暂停或切歌：不打扰
+  if (!store.isPlaying && !resumeAfterInterruption) return
+  console.log('[hutao] 收到原生「媒体已停止」通知，强制恢复播放')
+  const claimsPlaying = !!(audio.src && !audio.paused && !audio.ended && !audio.error)
+  if (claimsPlaying) {
+    // 先立起续播意图：随之而来的 pause 事件才会被当成「中断」而不是「用户主动暂停」
+    resumeAfterInterruption = true
+    pauseAudioInternally()
+    // 等 pause 事件派发完再重新起播（pauseAudioInternally 的抵消标记可能在事件之前复位）
+    setTimeout(() => {
+      if (!resumeAfterInterruption) return
+      resumeInterruptedAudio(true)
+    }, 150)
+    return
+  }
+  // 正常路径：媒体确实已暂停，建立续播意图并走门控续播
+  if (!markPlaybackInterrupted()) return
+  resumeInterruptedAudio(true)
+}
+
 // 注册原生命令入口：通知按钮/锁屏/线控/耳机断开由原生 eval 回调到这里，交给 store 执行真正的播控
 function setupNativeMedia() {
   registerNativeMediaCommands((cmd, arg) => {
@@ -1203,6 +1317,11 @@ function setupNativeMedia() {
     // 耳机断开是独立语义：清续播意图 + 用户主动暂停，处理完立即返回
     if (cmd === 'headsetDisconnect') {
       handleHeadsetDisconnect()
+      return
+    }
+    // 原生确认「系统里已无任何媒体出声」：强制重新出声（网页可能压根没收到 pause 事件）
+    if (cmd === 'mediaStopped') {
+      handleNativeMediaStopped()
       return
     }
     switch (cmd) {

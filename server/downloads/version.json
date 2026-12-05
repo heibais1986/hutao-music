@@ -1,6 +1,6 @@
 {
-  "version": "1.6.7",
-  "apkFile": "胡桃音悦-1.6.7.apk",
+  "version": "1.6.8",
+  "apkFile": "胡桃音悦-1.6.8.apk",
   "apkFileFixed": "胡桃音悦.apk",
-  "notes": "修复 vivo 等机型被通话或其他应用打断后不再自动续播、通知栏点播放没反应的问题。"
+  "notes": "修复 Android 16 及国产 ROM（小米/OPPO/vivo 等）手机后台播放被其他应用打断后无法自动恢复播放的问题。"
 }
