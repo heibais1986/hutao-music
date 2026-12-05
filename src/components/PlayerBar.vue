@@ -465,13 +465,17 @@ const RESUME_POLL_MAX_TICKS = 90
 let resumeRetryAttempt = 0
 // 原生音频焦点是否允许发声；网页端没有该桥接时恒为 true
 let nativeAudioFocusGranted = true
-// 永久失去焦点后即使 pause 事件晚到，也不能建立自动续播意图
-let nativeFocusTransient = true
+// 【修复】不缓存「焦点是否只是临时丢失」的标记（删除了原来的 nativeFocusTransient）：
+// 插件自己的焦点请求只在起播窗口内存在，稳定播放期间焦点条目由 Chromium 持有，
+// 它收到的 LOSS 与「这次 pause 是不是永久性打断」并无对应关系；起播瞬间被暂停时
+// 这种标记会被误置为「永久丢失」并一直残留，之后每次真实中断都被判为不续播。
+// 是否续播统一在 pause 事件里按系统真实播放状态（isOtherAppPlaying）门控决定。
 // 焦点回调可能早于 Plugin Promise 返回：用序号丢弃过时的获焦结果，避免把已归还的焦点误置为 false
 let nativeFocusRequestSeq = 0
 // 通知栏/锁屏显式播放后的短窗口：原生插件与 WebView 里的 Chromium 是两个独立焦点
 // 客户端，起播瞬间的焦点交接可能让刚 play 的媒体立刻收到一次 pause。这里只允许
-// 一次「系统里没有其他应用在出声」的安全重试，不覆盖耳机断开、来电等真实暂停。
+// 一次「系统里没有其他应用在出声」的安全重试，不覆盖耳机断开、来电等真实暂停；
+// 重试条件不满足时按普通中断处理（见 onAudioPause）。
 let explicitPlayUntil = 0
 let explicitPlayRetried = false
 const EXPLICIT_PLAY_GUARD_MS = 1500
@@ -704,7 +708,8 @@ function handleNativePlayCommand(cmd) {
 }
 
 // 所有发声入口统一先申请原生焦点；延迟获焦时只等待回调，绝不反复 play 抢占其他应用。
-// 返回 playing/waiting/focus-denied/failed/stale/cancelled，供加载与续播路径区分处理。
+// 返回 playing/waiting/focus-denied/failed/interrupted/stale/cancelled，供加载与续播路径区分处理。
+// interrupted：play() 被随后的 pause()/load() 打断，不是播放地址有问题，调用方不应据此重新取址。
 async function playAudio() {
   if (!audio) return 'failed'
   const seq = loadSeq
@@ -729,14 +734,28 @@ async function playAudio() {
   try {
     await audio.play()
     return 'playing'
-  } catch {
-    return 'failed'
+  } catch (e) {
+    // 【修复】AbortError 表示 play() 被随后的 pause()/load() 打断（起播瞬间被其他应用
+    // 或焦点交接暂停），播放地址本身没有问题。原实现一律当成 failed，调用方会把
+    // isPlaying 置回 false 并重新取址重载；而 play() 的 rejected 回调先于 pause 事件到达，
+    // 等真正的 pause 事件到来时已「不想播放」，中断就这样被丢弃。
+    // 这里单独标记为 interrupted，交给随后的 pause 事件走中断续播。
+    return e && e.name === 'AbortError' ? 'interrupted' : 'failed'
   }
 }
 
 // 音频真正开始播放：以媒体元素为准纠正 UI，并确认自动续播已经稳定成功
 function onAudioPlay() {
   if (!audio || !store.currentSong || audio.ended) return
+  // 【修复】play 事件是异步派发的：play() 之后紧跟 pause()（快速点暂停、切歌拆台）时它仍会
+  // 补发，而此时媒体其实已经暂停。照常处理会把 isPlaying 置回 true，等于把刚做的暂停重新
+  // 拉起播放，这种过期事件直接忽略。
+  if (audio.paused) return
+  // 媒体确实起播：此前「程序主动暂停」的一次性抵消标记已无意义，立即复位。
+  // 该标记原本只靠随后的 pause 事件或 setTimeout(0) 复位；切歌时 pause 事件可能被 load()
+  // 取消，而后台 WebView 的定时器又被节流，标记会长时间残留，把之后真实的中断 pause 事件
+  // 当成主动暂停吞掉，表现为被打断后不自动续播。
+  intentionalPausePending = false
   if (!store.isPlaying) store.isPlaying = true
   if (resumeAfterInterruption && !resumeStableTimer) {
     // 焦点刚恢复时 play 可能立刻再次被打断，延迟确认，避免过早清除重试标记
@@ -763,19 +782,22 @@ function onAudioPause() {
   }
   // 显式播放后极短时间内被暂停：先当作焦点交接处理，确认系统里没有别的播放器
   // 或通话后无痕重试一次。耳机断开会先清掉保护窗口，不会被这里救回来。
-  const recoverable = () => isStartupPauseRecoverable({
+  const recoverable = (otherPlaying) => isStartupPauseRecoverable({
     now: Date.now(), until: explicitPlayUntil,
     interruptionPending: resumeAfterInterruption, wantsPlay: store.isPlaying,
-    ended: !!audio.ended, error: !!audio.error, otherPlaying: false
+    ended: !!audio.ended, error: !!audio.error, otherPlaying
   })
-  if (!explicitPlayRetried && recoverable()) {
+  if (!explicitPlayRetried && recoverable(false)) {
     explicitPlayRetried = true
     nativeIsOtherAppPlaying().then(other => {
-      if (!isStartupPauseRecoverable({
-        now: Date.now(), until: explicitPlayUntil,
-        interruptionPending: resumeAfterInterruption, wantsPlay: store.isPlaying,
-        ended: !!audio.ended, error: !!audio.error, otherPlaying: !!(other && other.playing)
-      })) return
+      // 【修复】不满足重试条件（多半是确有其他应用在出声）时是真实打断，不能直接返回。
+      // 原实现到此就结束：既不保存续播意图也不启动看门狗，媒体已停而界面仍显示播放中，
+      // 对方结束后不会自动续播，通知栏按钮再点一次也只是把它翻成暂停。
+      if (!recoverable(!!(other && other.playing))) {
+        explicitPlayUntil = 0
+        handleInterruptedPause()
+        return
+      }
       explicitPlayUntil = 0
       const seq = loadSeq
       playAudio().then(status => {
@@ -785,11 +807,18 @@ function onAudioPause() {
     return
   }
   explicitPlayUntil = 0
+  handleInterruptedPause()
+}
+
+// 【修复】非用户主动的 pause 事件统一收口：保存断点、建立续播意图，再走门控续播。
+// 任何「不是用户暂停」的 pause 都必须走到这里，否则会留下
+// 「媒体已停、既不出声也没有任何等待/重试」的状态，后台只能切回 App 手动恢复。
+function handleInterruptedPause() {
   // 媒体元素被系统暂停时 Pinia 可能仍为 true；以真实 pause 事件为准立即同步 UI 与通知
   if (!markPlaybackInterrupted()) return
-  // 焦点回调可能先于 pause 事件到达；永久丢失时这里不能再建立续播意图。
-  if (isNativeApp() && !nativeFocusTransient) clearInterruptionResume()
-  else if (isNativeApp()) resumeInterruptedAudio()
+  // 不按缓存的「是否临时丢焦」决定续播还是放弃（见 nativeFocusRequestSeq 处说明）：
+  // 一律进入门控续播——对方仍在出声就等待，对方已停才续播，通话中不会抢声音。
+  if (isNativeApp()) resumeInterruptedAudio()
   else scheduleInterruptionResume()
 }
 
@@ -854,6 +883,10 @@ async function resumeInterruptedAudio() {
     const other = await nativeIsOtherAppPlaying()
     // 等待期间续播意图可能已被清除（用户暂停/切歌/播完）
     if (!resumeAfterInterruption) return
+    // 【修复】等待期间媒体可能已被另一条路径拉起（看门狗、轮询、通知栏播放与本函数并发）。
+    // 此时再走 playAudio 会重新申请焦点，把 Chromium 刚拿到的焦点顶掉，
+    // 刚恢复的媒体随即又被系统暂停，所以这里与函数入口一样再确认一次。
+    if (audio.src && !audio.paused && !audio.ended && !audio.error) return
     if (other && other.playing) {
       nativeAudioFocusGranted = false
       startResumePolling()
@@ -906,44 +939,30 @@ function markPlaybackInterrupted() {
   return true
 }
 
-// 原生焦点归还后才续播；永久失去焦点只暂停，不自动抢回
+// 原生焦点变化回调：来源是系统音频焦点回调，或原生续播看门狗（对方静默满 5 秒后派发）。
+// 焦点回调不等于媒体中断：Chromium 自己也会申请焦点，加载/起播阶段插件会收到一次「假丢失」
+// （起播/续播瞬间 Chromium 再申请焦点并把原生侧请求顶掉），只有真实 pause 事件才代表被打断。
 function onNativeAudioFocusChange(change) {
   // 先让所有等待中的 Plugin Promise 失效，焦点回调自己决定是否重新发起播放。
   nativeFocusRequestSeq++
   const granted = typeof change === 'object' && change !== null ? !!change.granted : !!change
-  const transient = typeof change === 'object' && change !== null ? change.transient !== false : true
-  // 焦点回调不等于媒体中断：Chromium 自己也会申请焦点，加载/起播阶段可能出现假丢失。
-  // 只有真实 pause 事件才能改变播放 UI；是否获焦仍以系统回调为准，后续播放会重新请求。
   nativeAudioFocusGranted = granted
-  if (!granted) {
-    // 媒体仍在播放时收到的"丢失焦点"回调不是外部中断，而是 Chromium 申请自己焦点的交接
-    // （起播/续播瞬间 Chromium 会再申请一次焦点并把原生侧请求顶掉）。
-    // 此时不能更新 transient 标记：否则下一条真实中断会被误判成永久丢失而放弃自动续播；
-    // 也不能清续播意图，交给 onAudioPlay 的稳定计时器在确认播放成功后收尾。
-    const mediaPlaying = isMediaPlaying()
-    if (!mediaPlaying) {
-      // 起播保护窗口内的 LOSS 多半是原生与 Chromium 的焦点交接，不能据此判定
-      // 「永久失去焦点」——否则后续真实中断会被当成永久性而不再自动续播。
-      if (explicitPlayUntil && Date.now() < explicitPlayUntil) {
-        pushNativeState()
-        return
-      }
-      nativeFocusTransient = transient
-      if (!transient) clearInterruptionResume()
-    }
-    pushNativeState()
-    return
-  }
-  nativeFocusTransient = transient
-  // 不再因页面在后台而拦截：切后台后"对方结束即自动续播"正是需求本身，
-  // 播放安全性由 resumeInterruptedAudio 里的门控检查（isOtherAppPlaying）保证。
-  // 延迟获焦可能发生在首次播放阶段，此时没有 pause 事件，但 store 仍希望播放。
-  if (!resumeAfterInterruption && store.isPlaying && audio && audio.paused
-      && !audio.ended && !audio.error && audio.src) {
-    resumeAfterInterruption = true
-    store.currentTime = audio.currentTime
+  // 丢焦时也刷新通知：此刻的播放态以 pause 事件同步过的 store 为准
+  if (!granted) pushNativeState()
+  // 「想播但媒体已停」统一建立续播意图并交给门控续播，获焦与丢焦两种回调共用：
+  // - 获焦：延迟获焦可能发生在首次播放阶段，此时没有 pause 事件，但 store 仍希望播放；
+  // - 丢焦：上面的序号已让在途的 playAudio 作废（返回 stale）。若丢焦发生在
+  //   「已申请焦点、还没调用 play()」的窗口内（被其他应用抢先），不会再有任何一方发起播放，
+  //   界面却显示播放中；原实现在这种时候还会把续播意图清掉，只能切回 App 手动恢复。
+  //   这里接手后是否真的出声仍由 resumeInterruptedAudio 的门控决定：对方还在出声就只是等待。
+  // 用 markPlaybackInterrupted 建立意图：它会把界面与通知同步为暂停，等待期间不残留「播放中」。
+  if (!resumeAfterInterruption && audio && audio.paused && !audio.ended && !audio.error
+      && audio.src && store.currentSong) {
+    markPlaybackInterrupted()
   }
   if (!resumeAfterInterruption) return
+  // 不再因页面在后台而拦截：切后台后"对方结束即自动续播"正是需求本身，
+  // 播放安全性由 resumeInterruptedAudio 里的门控检查（isOtherAppPlaying）保证。
   resumeRetryAttempt = 0
   resumeInterruptedAudio()
 }
