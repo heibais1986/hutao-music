@@ -19,6 +19,12 @@ export const audioCacheStatus = ref({ count: 0, bytes: 0 })
 export const audioCachePending = ref(0)
 // 副本版本号：缓存成功后自增，让列表徽标与当前播放的歌曲对象（可能是收藏前的旧引用）立即感知
 export const audioCacheVersion = ref(0)
+// 重试耗尽仍未固化的歌曲数与最近一次失败原因。此前界面只有「固化中 / 补传未完成」两种文案：
+// 全部成功后也一直像在报错，真失败时又看不到原因。有了这两项才能如实展示状态。
+export const audioCacheFailed = ref(0)
+export const audioCacheFailReason = ref('')
+// 是否已完成过一次收藏全量扫描：扫描前不知道哪些歌缺副本，不能断言「已全部固化」
+export const audioCacheChecked = ref(false)
 
 // 内存索引 songId -> cloudAudio：IndexedDB 写回不会更新页面里已有的 song 引用，
 // 有了它「刚收藏完立刻播放」也能命中服务器副本。
@@ -30,6 +36,10 @@ let running = 0
 const queue = []
 const inFlight = new Map()   // jobKey -> Promise
 const attempts = new Map()   // jobKey -> 已尝试次数
+const failedKeys = new Map() // jobKey -> 最近一次失败原因（重试耗尽后记入，成功后清除）
+const retrying = new Set()   // 等待重试的 jobKey：这段时间任务不在队列里，但同样算「固化中」
+// 队列代数：清空队列（退出登录/切换账号/登录失效）时自增，让尚未触发的重试定时器作废
+let generation = 0
 
 export function currentQuality() {
   try { return localStorage.getItem('playQuality') || 'standard' } catch { return 'standard' }
@@ -56,13 +66,25 @@ function jobKey(song, quality) {
   return `${song.id}|${quality}`
 }
 
+// 固化请求交给服务端的必须是绝对地址。网页版 toAbsolute 返回的是同源相对路径
+//（/api/proxy/audio?url=…，没有服务器域名可补），原样提交时服务端解析不出主机名，
+// 会报「源地址格式不正确」——实测网页版只有带 CDN 直链的歌能固化成功。
+// 只补全以单个 / 开头的相对路径，其余原样返回，交给服务端做格式与 SSRF 校验。
+function absoluteUrl(url) {
+  if (!url) return ''
+  if (url.startsWith('/') && !url.startsWith('//')) {
+    try { return new URL(url, globalThis.location?.origin).href } catch { return '' }
+  }
+  return url
+}
+
 async function resolveSourceUrl(song, quality) {
   // 自带直链（抖音/汽水等）优先：收藏时正是它有效的时刻
-  const embedded = toAbsolute(song.audioUrl || song.sourceUrl || '')
+  const embedded = absoluteUrl(toAbsolute(song.audioUrl || song.sourceUrl || ''))
   if (embedded.startsWith('http://') || embedded.startsWith('https://')) return embedded
   const res = await getSongUrl(song, quality)
-  const chosen = res?.directUrl || res?.url || ''
-  return chosen ? toAbsolute(chosen) : ''
+  const chosen = absoluteUrl(toAbsolute(res?.directUrl || res?.url || ''))
+  return chosen.startsWith('http://') || chosen.startsWith('https://') ? chosen : ''
 }
 
 async function cacheOne(job) {
@@ -92,6 +114,8 @@ async function cacheOne(job) {
     cloudAudioIndex.set(String(song.id), meta)
     audioCacheVersion.value++
     attempts.delete(key)
+    failedKeys.delete(key)
+    syncFailedState()
     refreshAudioCacheStatus()
     return meta
   } catch (e) {
@@ -104,13 +128,37 @@ async function cacheOne(job) {
     const used = (attempts.get(key) || 0) + 1
     if (used < MAX_ATTEMPTS) {
       attempts.set(key, used)
-      setTimeout(() => { enqueue({ song, quality, key }) }, RETRY_DELAY)
+      // 记下代数：等待期间若已退出登录/切换账号（队列被清空），这次重试作废
+      const gen = generation
+      retrying.add(key)
+      updatePending()
+      setTimeout(() => {
+        retrying.delete(key)
+        updatePending()
+        if (gen === generation) enqueue({ song, quality, key })
+      }, RETRY_DELAY)
     } else {
       attempts.delete(key)
+      // 重试耗尽：记下原因供界面展示，之后不再自动排队，等下次扫描或手动补传
+      failedKeys.delete(key)
+      failedKeys.set(key, e?.message || '未知错误')
+      syncFailedState()
       console.warn('收藏音频固化失败:', song.title, e?.message || e)
     }
     throw e
   }
+}
+
+// 界面显示的「固化中 N」= 排队 + 执行中 + 等待重试。
+// 等待重试的这几秒任务不在队列里，不计入的话会短暂误显示成「已全部固化」
+function updatePending() {
+  audioCachePending.value = queue.length + running + retrying.size
+}
+
+// 把失败表同步成界面用的 ref；Map 保持插入顺序，先删再插让最新失败的排在末尾
+function syncFailedState() {
+  audioCacheFailed.value = failedKeys.size
+  audioCacheFailReason.value = failedKeys.size ? [...failedKeys.values()][failedKeys.size - 1] : ''
 }
 
 function pump() {
@@ -120,18 +168,18 @@ function pump() {
     const p = cacheOne(job).finally(() => {
       running--
       inFlight.delete(job.key)
-      audioCachePending.value = queue.length + running
+      updatePending()
       pump()
     })
     inFlight.set(job.key, p)
   }
-  audioCachePending.value = queue.length + running
+  updatePending()
 }
 
 function enqueue(job) {
   if (inFlight.has(job.key) || queue.some(j => j.key === job.key)) return inFlight.get(job.key)
   queue.push(job)
-  audioCachePending.value = queue.length + running
+  updatePending()
   pump()
 }
 
@@ -158,13 +206,27 @@ export async function ensurePendingAudioCaches() {
   if (!getToken()) return
   let records = []
   try { records = await getFavoriteRecords() } catch { return }
+  // 仍在收藏、且当前音质还没有副本的歌曲 id，用于清理失败表里的过期条目
+  const unfinished = new Set()
   for (const r of records) {
     if (r.deleted || !r.song) continue
     // 登录恢复 / 换设备后把已有副本灌回内存索引，旧 song 引用也能直接命中
     const ca = r.song.cloudAudio
     if (ca?.key && ca?.url) cloudAudioIndex.set(String(r.song.id), ca)
+    if (!cloudAudioFor(r.song)) unfinished.add(String(r.song.id))
     ensureAudioCached(r.song)
   }
+  // 失败表只保留「仍缺副本」的歌曲：已取消收藏、或副本已从其他设备同步过来的，
+  // 不再计入未固化数，避免界面一直残留「N 首未固化」
+  let pruned = false
+  for (const k of [...failedKeys.keys()]) {
+    // jobKey 形如「歌曲id|音质」，用最后一次出现的竖线切分，兼容 id 本身含竖线的情况
+    if (unfinished.has(k.slice(0, k.lastIndexOf('|')))) continue
+    failedKeys.delete(k)
+    pruned = true
+  }
+  if (pruned) syncFailedState()
+  audioCacheChecked.value = true
 }
 
 /** 退出登录、登录态失效或切换账号时清空内存副本索引，避免跨账号串扰 */
@@ -172,8 +234,16 @@ export function resetAudioCacheIndex() {
   cloudAudioIndex.clear()
   audioCacheVersion.value++
   audioCacheStatus.value = { count: 0, bytes: 0 }
+  // 清空队列的同时让未触发的重试定时器作废，避免旧账号的任务在切换后继续执行；
+  // 正在执行中的任务无法中断，结束后由 updatePending 重新结算
+  generation++
+  retrying.clear()
   queue.length = 0
   attempts.clear()
+  failedKeys.clear()
+  syncFailedState()
+  audioCacheChecked.value = false
+  updatePending()
 }
 
 export async function refreshAudioCacheStatus() {

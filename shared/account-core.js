@@ -150,14 +150,28 @@ export function sanitizeRecords(list) {
 // LWW（后写获胜）合并：同一 id 取 ts 较大的记录，ts 相同以 b 为准。
 // 删除以墓碑 deleted:true 参与合并，因此换设备时已取消收藏的歌曲不会复活，
 // 多设备并发上传也不会互相覆盖成旧状态。
+// 例外：云端音频副本标记 song.cloudAudio 不跟随覆盖，落选记录有而胜出记录没有时继承过来，
+// 否则同 ts 合并会被远端旧记录冲掉（原因见 inheritCloudAudio）。
 export function mergeRecords(a, b) {
   const map = new Map()
   for (const r of sanitizeRecords(a)) map.set(r.id, r)
   for (const r of sanitizeRecords(b)) {
     const prev = map.get(r.id)
-    if (!prev || r.ts >= prev.ts) map.set(r.id, r)
+    if (!prev || r.ts >= prev.ts) map.set(r.id, inheritCloudAudio(prev, r))
   }
   return [...map.values()].sort((x, y) => y.ts - x.ts).slice(0, MAX_FAVORITES)
+}
+
+// 把落选记录 prev 上的云端音频副本标记继承到胜出记录 next（next 自己已有则保持不变）。
+// 背景：固化成功后前端只回写 song.cloudAudio、故意不改 ts（避免打乱 LWW 排序），按原合并规则，
+// 下一次同步「同 ts 以远端为准」会让不带标记的远端旧记录原样覆盖回来——结果是本地标记每次
+// 同步都丢（重启后「云端」徽标消失、播放不走副本），标记也永远上传不到云端、带不到别的设备。
+// 副本按「账号 + 歌曲 + 音质」存在，标记只取决于歌曲本身，继承不会串数据；墓碑（song 为 null）不继承。
+function inheritCloudAudio(prev, next) {
+  const from = prev && prev.song ? prev.song.cloudAudio : null
+  if (!next.song || !from || !from.key) return next
+  if (next.song.cloudAudio && next.song.cloudAudio.key) return next
+  return { ...next, song: { ...next.song, cloudAudio: from } }
 }
 
 // 从记录中取出界面要渲染的歌曲列表（过滤墓碑，按加入时间倒序）

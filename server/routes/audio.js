@@ -3,7 +3,7 @@
 import { Router } from 'express'
 import { randomHex } from '../../shared/account-core.js'
 import {
-  sanitizeCacheRequest, fetchAudioSource, looksLikeAudio, isRejectedContentType,
+  sanitizeCacheRequest, fetchAudioSource, resolveAudioType,
   MAX_AUDIO_BYTES, MIN_AUDIO_BYTES, buildAudioFileName,
   parseRangeHeader, contentRangeValue
 } from '../../shared/audio-core.js'
@@ -74,9 +74,11 @@ router.post('/audio/cache', async (req, res) => {
   if (bytes.length > MAX_AUDIO_BYTES) return fail(res, 413, '音频超过 50 MB 上限')
   if (bytes.length < MIN_AUDIO_BYTES) return fail(res, 400, '音频内容过小，疑似错误页')
 
-  const contentType = String(upstream.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim()
-  if (isRejectedContentType(contentType)) return fail(res, 400, `源地址返回的不是音频（${contentType}）`)
-  if (!looksLikeAudio(bytes, contentType)) return fail(res, 400, '源地址返回的内容不是有效音频')
+  // 以文件头魔数为准判定音频：部分 CDN 会把真音频标成别的 Content-Type，
+  // 只看响应头会误判成错误页。与 worker/src/audio.js 保持同一套规则
+  const audio = resolveAudioType(bytes, upstream.headers.get('content-type') || 'audio/mpeg')
+  if (audio.error) return fail(res, 400, audio.error)
+  const contentType = audio.contentType
 
   const audioKey = randomHex(16)
   const fileName = buildAudioFileName(input.title || input.songId, input.artist, contentType)

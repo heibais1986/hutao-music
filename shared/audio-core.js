@@ -145,7 +145,9 @@ export function looksLikeAudio(bytes, contentType = '') {
     || sig(4, 'ftyp')                       // M4A / MP4 / AAC-LC
     || sig(0, 'OggS')                       // Ogg Vorbis / Opus
     || sig(0, 'fLaC')                       // FLAC
-    || sig(0, 'RIFF')                       // WAV（WEBP 已在下面排除）
+    // RIFF 必须同时带 WAVE 才算 WAV：WEBP 图片也是 RIFF 开头，原先只认 RIFF 会在
+    // 这里直接判真，轮不到下面 looksLikeNonAudio 排除，等于伪装成音频的图片能入库
+    || (sig(0, 'RIFF') && sig(8, 'WAVE'))
     || sig(0, '\x1A\x45\xDF\xA3')           // WebM / Matroska (EBML)
     || sig(0, '0\x26\xB2\x75')              // WMA / ASF
     || (b[0] === 0xFF && (b[1] & 0xE0) === 0xE0)  // MP3 frame sync / AAC ADTS
@@ -153,6 +155,49 @@ export function looksLikeAudio(bytes, contentType = '') {
   if (looksLikeNonAudio(b)) return false
   const t = String(contentType || '').toLowerCase()
   return t.startsWith('audio/')
+}
+
+/**
+ * 按文件头魔数识别音频容器，返回可直接存储、下发的 MIME；识别不出返回空串。
+ * 只收录整段容器头都吻合的强特征（不含只有 11 位同步字的裸 MP3 帧头——UTF-16 文本
+ * 开头的 BOM「FF FE」也会撞上），所以结论足够可靠，可以用来推翻 CDN 写错的 Content-Type。
+ * @param {Uint8Array} bytes 响应字节
+ */
+export function sniffAudioType(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || [])
+  const sig = (i, s) => {
+    if (b.length < i + s.length) return false
+    for (let j = 0; j < s.length; j++) if (b[i + j] !== s.charCodeAt(j)) return false
+    return true
+  }
+  if (sig(0, 'ID3')) return 'audio/mpeg'                              // MP3（ID3v2 标签开头）
+  if (sig(4, 'ftyp')) return 'audio/mp4'                              // M4A / AAC-LC
+  if (sig(0, 'OggS')) return 'audio/ogg'                              // Ogg Vorbis / Opus
+  if (sig(0, 'fLaC')) return 'audio/flac'                             // FLAC
+  if (sig(0, 'RIFF') && sig(8, 'WAVE')) return 'audio/wav'            // WAV（RIFF+WEBP 是图片，不命中）
+  if (sig(0, '\x1A\x45\xDF\xA3')) return 'audio/webm'                 // WebM / Matroska（EBML）
+  if (sig(0, '0\x26\xB2\x75')) return 'audio/x-ms-wma'                // WMA / ASF
+  return ''
+}
+
+/**
+ * 判定抓取到的内容是不是音频，并给出应存储的 MIME。
+ * 为什么先看魔数：部分平台 CDN 会把真实音频标成别的类型——实测 QQ 音乐
+ * isure*.stream.qqmusic.qq.com 对海外节点返回 application/x-www-form-urlencoded（字节与
+ * 国内节点拿到的完全一致），只看响应头会把真音频当成错误页拒掉，这些歌就永远固化失败。
+ * 规则：魔数能明确认出音频容器就以魔数为准（顺带修正 octet-stream 之类含糊的声明）；
+ * 否则维持原逻辑——声明的类型属于明确非音频则拒绝，再由 looksLikeAudio 做最后判定。
+ * @param {Uint8Array} bytes 响应字节
+ * @param {string} declaredType 上游声明的 content-type
+ * @returns {{ contentType: string, error: string }} error 非空表示应拒绝
+ */
+export function resolveAudioType(bytes, declaredType) {
+  const contentType = String(declaredType || '').split(';')[0].trim()
+  const sniffed = sniffAudioType(bytes)
+  if (sniffed) return { contentType: sniffed, error: '' }
+  if (isRejectedContentType(contentType)) return { contentType, error: `源地址返回的不是音频（${contentType}）` }
+  if (!looksLikeAudio(bytes, contentType)) return { contentType, error: '源地址返回的内容不是有效音频' }
+  return { contentType: contentType || 'audio/mpeg', error: '' }
 }
 
 // ---------- 下载文件名与 Range ----------

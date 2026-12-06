@@ -38,9 +38,17 @@
         <div class="account-sub">{{ accountStatusText }}</div>
         <div v-if="account.isLoggedIn" class="account-audio">
           <span>云端音频 {{ audioCacheStatus.count }} 首 · {{ formatSize(audioCacheStatus.bytes) }}</span>
-          <button class="audio-refresh-btn" :disabled="audioCachePending > 0" @click="recachePending">
-            {{ audioCachePending > 0 ? `固化中 ${audioCachePending}` : '补传未完成' }}
+          <button
+            v-if="favorites.length"
+            class="audio-refresh-btn"
+            :class="{ failed: audioCacheFailed > 0 }"
+            :disabled="audioCachePending > 0 || !audioCacheChecked"
+            :title="audioCacheLabel"
+            @click="recachePending"
+          >
+            {{ audioCacheLabel }}
           </button>
+          <span v-if="audioCacheFailed > 0 && audioCacheFailReason" class="account-audio-err">{{ audioCacheFailReason }}</span>
         </div>
       </div>
       <div class="account-actions">
@@ -188,7 +196,7 @@ import SongCard from '../components/SongCard.vue'
 import AuthDialog from '../components/AuthDialog.vue'
 import { useAccountStore } from '../stores/account'
 import { syncNow } from '../services/favoriteSync'
-import { audioCacheStatus, audioCachePending, ensurePendingAudioCaches, refreshAudioCacheStatus } from '../services/audioCache'
+import { audioCacheStatus, audioCachePending, audioCacheFailed, audioCacheFailReason, audioCacheChecked, ensurePendingAudioCaches, refreshAudioCacheStatus } from '../services/audioCache'
 
 const route = useRoute()
 const router = useRouter()
@@ -213,6 +221,15 @@ const accountStatusText = computed(() => {
 async function manualSync() { await syncNow() }
 function onAuthSuccess() { refreshFavorites(); refreshAudioCacheStatus() }
 async function doLogout() { await account.doLogout(); refreshAudioCacheStatus(); refreshFavorites() }
+
+// 固化按钮文案。此前不在固化中时固定写「补传未完成」：全部成功也像在报错，
+// 真失败时又看不到原因。改为按真实状态区分：检查中 / 固化中 / 有失败（可点重试）/ 已全部固化
+const audioCacheLabel = computed(() => {
+  if (!audioCacheChecked.value) return '检查中…'
+  if (audioCachePending.value > 0) return `固化中 ${audioCachePending.value}`
+  if (audioCacheFailed.value > 0) return `${audioCacheFailed.value} 首未固化，点击重试`
+  return '已全部固化'
+})
 
 // 手动补齐尚未固化的收藏音频（源链接此前失效、离线期间收藏等场景）
 async function recachePending() {
@@ -1005,6 +1022,15 @@ async function doDelete(rec) {
 }
 .audio-refresh-btn:hover:not(:disabled) { opacity: .75; }
 .audio-refresh-btn:disabled { opacity: .55; cursor: default; }
+/* 有歌曲固化失败：按钮标红提示可重试，下方另起一行给出失败原因 */
+.audio-refresh-btn.failed { color: #ef4444; border-color: rgba(239, 68, 68, .35); }
+.account-audio-err {
+  flex-basis: 100%;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #ef4444;
+  word-break: break-all;
+}
 .account-sub {
   margin-top: 3px;
   font-size: 12px;
@@ -1034,5 +1060,7 @@ async function doDelete(rec) {
   .account-card { flex-wrap: wrap; padding: 14px; gap: 10px; }
   .account-actions { width: 100%; }
   .account-btn { flex: 1; }
+  /* 手机上账号信息列更窄：固化状态按钮独占一行，避免和统计文字挤在同一行折行错位 */
+  .account-audio .audio-refresh-btn { flex: 1 1 100%; text-align: left; }
 }
 </style>
