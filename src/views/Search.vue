@@ -12,6 +12,15 @@
             <line x1="16.5" y1="16.5" x2="21" y2="21" />
           </svg>
           <input v-model="keyword" type="text" placeholder="搜索歌曲、歌手..." class="search-input" @input="onInput" @keydown.enter="doSearch" />
+          <!-- 听歌识曲入口：放在搜索框右端（与网易云、QQ音乐的惯例一致），点开即开始录音 -->
+          <button class="search-mic" type="button" title="听歌识曲" aria-label="听歌识曲" @click="showRecognizer = true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="2.5" width="6" height="11" rx="3" />
+              <path d="M5.5 11a6.5 6.5 0 0 0 13 0" />
+              <line x1="12" y1="17.5" x2="12" y2="21" />
+              <line x1="8.5" y1="21" x2="15.5" y2="21" />
+            </svg>
+          </button>
           <button class="search-submit" @click="doSearch">搜索</button>
         </div>
 
@@ -112,6 +121,9 @@
         <p v-else class="no-result">未找到相关歌手</p>
       </div>
     </div>
+
+    <!-- 听歌识曲面板：由搜索框右端的麦克风按钮打开 -->
+    <SongRecognizer v-model="showRecognizer" />
   </div>
 </template>
 
@@ -129,10 +141,13 @@ import { getSearchHistory, addSearchHistory, clearSearchHistory } from '../utils
 import { platforms, platformColors } from '../data/platforms'
 import SongCard from '../components/SongCard.vue'
 import HutaoLoading from '../components/HutaoLoading.vue'
+import SongRecognizer from '../components/SongRecognizer.vue'
 
 const router = useRouter()
 const route = useRoute()
 const store = usePlayerStore()
+// 听歌识曲面板的显示状态
+const showRecognizer = ref(false)
 
 const keyword = ref('')
 const allSongs = ref([])
@@ -403,6 +418,29 @@ onMounted(() => {
 
 .search-submit:hover { opacity: 0.9; }
 .search-submit:active { transform: scale(0.96); }
+
+/* 听歌识曲按钮：搜索框内、搜索按钮左侧的圆形图标按钮 */
+.search-mic {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: var(--text-muted);
+  transition: color 0.2s, background 0.2s;
+}
+
+.search-mic:hover {
+  color: var(--accent);
+  background: var(--accent-softer);
+}
+
+.search-mic svg {
+  width: 19px;
+  height: 19px;
+}
 
 /* ===== 平台筛选 ===== */
 .platform-filters,
@@ -776,6 +814,17 @@ onMounted(() => {
     font-size: 13px;
   }
 
+  /* 手机上搜索框更矮更窄：麦克风按钮相应缩小，避免把输入框挤得太短 */
+  .search-mic {
+    width: 34px;
+    height: 34px;
+  }
+
+  .search-mic svg {
+    width: 18px;
+    height: 18px;
+  }
+
   .platform-filters {
     gap: 6px;
     margin-top: 13px;
@@ -873,6 +922,15 @@ onMounted(() => {
 @media (max-width: 480px) {
   .artist-result-grid {
     grid-template-columns: 1fr;
+  }
+
+  /* 窄屏下收紧搜索框内的间距，保证输入框仍有可用宽度 */
+  .search-box {
+    gap: 6px;
+  }
+
+  .search-submit {
+    padding: 0 13px;
   }
 }
 </style>

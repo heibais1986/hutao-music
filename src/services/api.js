@@ -290,3 +290,23 @@ export async function getArtistSongs(platform, artistId, artistName, page = 1) {
     return { songs: [], hasMore: false }
   }
 }
+
+// 听歌识曲：上传一段 16k 单声道 WAV（二进制请求体），后端返回听到的歌词与候选歌曲，
+// 规则见 shared/recognize-core.js。signal 供识曲面板关闭时中断未完成的请求。
+// 与本文件其它接口不同，这里把错误抛给调用方：面板需要区分「额度用完 / 服务未配置」
+// 这类继续听也没用的失败（带 status）和普通网络失败
+export async function recognizeAudio(wav, signal) {
+  let res
+  try {
+    res = await apiFetch(`${API_BASE}/recognize`, { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wav, signal })
+  } catch (e) {
+    if (e?.name === 'AbortError') throw e
+    throw new Error('网络异常，识别失败')
+  }
+  let json = null
+  try { json = await res.json() } catch { /* 非 JSON 响应统一按请求失败处理 */ }
+  if (!res.ok || !json || json.code !== 200) {
+    throw Object.assign(new Error(json?.message || `识别失败（${res.status}）`), { status: res.status })
+  }
+  return json.data
+}

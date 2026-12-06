@@ -81,6 +81,28 @@ export async function getToplist() {
   }
 }
 
+// 把 cloudsearch 返回的歌曲（ar/al 小写字段，老接口才是 artists/album）转成前端通用的歌曲结构。
+// 歌曲搜索与歌词搜索共用，两处字段含义完全一致
+function mapCloudSong(track) {
+  const al = track.al || track.album || {}
+  const ar = track.ar || track.artists || []
+  return {
+    id: `netease_${track.id}`,
+    platformId: String(track.id),
+    title: track.name,
+    artist: ar.map(a => a.name).join(' / '),
+    artistId: ar[0]?.id ? `netease_artist_${ar[0].id}` : '',
+    album: al.name || '',
+    cover: al.picUrl || '',
+    duration: formatDuration(track.duration || track.dt),
+    durationMs: track.duration || track.dt || 0,
+    platform: '网易云音乐',
+    audioUrl: '',
+    vip: track.fee === 1 || track.fee === 4,
+    platformIdNum: track.id
+  }
+}
+
 export async function searchSongs(keyword, limit = 50) {
   try {
     // 用 cloudsearch 接口：返回歌曲带 al.picUrl 封面（search/get/web 的 album 只有 name 没有图）
@@ -89,28 +111,25 @@ export async function searchSongs(keyword, limit = 50) {
       timeout: 8000
     })
     if (data.code !== 200 || !data.result?.songs) return []
-    return data.result.songs.slice(0, limit).map(track => {
-      // cloudsearch 返回 al/ar（小写），老接口才用 album/artists，这里做兼容
-      const al = track.al || track.album || {}
-      const ar = track.ar || track.artists || []
-      return {
-        id: `netease_${track.id}`,
-        platformId: String(track.id),
-        title: track.name,
-        artist: ar.map(a => a.name).join(' / '),
-        artistId: ar[0]?.id ? `netease_artist_${ar[0].id}` : '',
-        album: al.name || '',
-        cover: al.picUrl || '',
-        duration: formatDuration(track.duration || track.dt),
-        durationMs: track.duration || track.dt || 0,
-        platform: '网易云音乐',
-        audioUrl: '',
-        vip: track.fee === 1 || track.fee === 4,
-        platformIdNum: track.id
-      }
-    })
+    return data.result.songs.slice(0, limit).map(mapCloudSong)
   } catch (e) {
     console.error('NetEase search error:', e.message)
+    return []
+  }
+}
+
+// 歌词搜索（听歌识曲用）：cloudsearch 的 type=1006 按歌词内容匹配，返回结构与歌曲搜索相同。
+// 与 searchSongs 分开实现：type=1 是综合搜索（以歌名/歌手为主），拿一整句歌词去搜基本搜不到
+export async function searchSongsByLyrics(keyword, limit = 30) {
+  try {
+    const { data } = await axios.post(`${BASE}/cloudsearch/pc?type=1006&s=${encodeURIComponent(keyword)}&offset=0&limit=${limit}`, {}, {
+      headers: { ...headers, 'Cookie': 'appver=2.0.2' },
+      timeout: 8000
+    })
+    if (data.code !== 200 || !data.result?.songs) return []
+    return data.result.songs.slice(0, limit).map(mapCloudSong)
+  } catch (e) {
+    console.error('NetEase lyric search error:', e.message)
     return []
   }
 }

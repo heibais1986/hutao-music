@@ -55,6 +55,14 @@
     }
   ],
 
+  // Workers AI 绑定：听歌识曲接口（/api/recognize）调用 Whisper 把歌声转成歌词后再搜索。
+  // 免费额度 10,000 neurons/天，一次 15 秒约消耗 11.7 neurons；每日次数上限默认 500，
+  // 可用 vars 里的 RECOGNIZE_DAILY_LIMIT 调整。若部署时报 Workers AI 未启用，
+  // 先到控制台 Workers AI 页面激活一次。本地 wrangler dev 会直接调用线上的 AI 服务
+  "ai": {
+    "binding": "AI"
+  },
+
   // 定时任务：北京时间每天 0 点（UTC 16:00）拉取 pdone/lx-music-source 的最新音源脚本
   // 更新 lx 动态音源（D1 内的脚本内容），上游接口失效后跟随社区更新自动保鲜
   "triggers": {

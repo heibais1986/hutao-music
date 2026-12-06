@@ -20,6 +20,7 @@
 - **收藏**：本地收藏（localStorage）+ 收藏爱心动画（收藏 3 倍放大、取消裂开心碎）
 - **下载**：一键下载当前播放歌曲
 - **歌手详情**：查看歌手歌曲列表，支持翻页
+- **听歌识曲**：搜索页点麦克风，听 15–45 秒外部歌声即可认出歌曲（原理是「Whisper 转歌词 → 歌词搜索」，只对有人声演唱的片段有效，详见下文）
 
 ## 技术栈
 
@@ -106,6 +107,7 @@ $env:ANDROID_SDK_ROOT=$env:ANDROID_HOME
 - `capacitor.config.ts` 中 `androidScheme: 'http'` 用于让 WebView 能直接请求明文接口（避免 mixed content 拦截）；配套 `android\app\src\main\AndroidManifest.xml` 已开启 `usesCleartextTraffic`
 - 应用图标：PWA 与 APK 均使用 `public/icons/hutao.png`（APK 侧已按各密度缩放进 `android\app\src\main\res\mipmap-*`）
 - APK 内不会注册 Service Worker（本地 assets 无需缓存），避免旧 SW 缓存导致覆盖安装白屏；网页版仍正常使用 PWA
+- 听歌识曲需要录音权限，`AndroidManifest.xml` 已声明 `RECORD_AUDIO`，首次识曲时自动弹出系统授权；旧版 APK 没有这个权限，需安装带本功能的新包才能在 App 内识曲
 - 修改前端代码后重新打包：重跑第 3、4 步即可
 
 ### 发布新版本
@@ -188,6 +190,26 @@ npm run worker:dev   # 构建前端 + 启动本地 Worker（http://127.0.0.1:878
 
 注意：Workers 出口 IP 在海外，各音乐平台/第三方解析接口的风控策略可能导致部分音源在 Node 版可用而 Workers 版不可用，上线前建议先在 `worker:dev` 里过一遍各平台的搜索与播放。
 
+## 听歌识曲
+
+入口在搜索页搜索框右端的麦克风按钮。点开后连续听最多 3 段（每段 15 秒）外部歌声，列出候选歌曲，点击即可播放。
+
+实现原理：Cloudflare Workers AI 没有音频指纹 / 识曲模型，这里走的是免费的替代路线——麦克风录音 → Whisper 把歌声转成歌词 → 网易云歌词搜索 → 多段投票。**只对有人声演唱的片段有效**，纯音乐、前奏、环境嘈杂时认不出来；一次识别需要 15–45 秒，不是 Shazam 那种秒出结果。
+
+| 部署形态 | 转写方式 | 需要的配置 |
+|---|---|---|
+| Cloudflare Workers | Workers AI 绑定（`wrangler.jsonc` 的 `ai` 段，代码里用 `env.AI`） | 部署即生效；若报 Workers AI 未启用，先到控制台 Workers AI 页面激活一次 |
+| Node / Express | Workers AI 的 REST 接口 | 环境变量 `CLOUDFLARE_ACCOUNT_ID`、`CLOUDFLARE_API_TOKEN`（令牌需有 Workers AI 运行权限），可用 `node --env-file=.env server/index.js` 启动 |
+
+用量与限制：
+
+- 一次 15 秒录音约消耗 11.7 neurons（Workers AI 免费额度 10,000/天）
+- 接口不要求登录，因此有每日总量上限（默认 500 次，可用环境变量 `RECOGNIZE_DAILY_LIMIT` 调整）和单 IP 频率限制（10 次/分钟），避免额度被刷光
+- Worker 版的每日计数存在 D1 表 `recognize_usage`，表不存在时首次调用会自动建表；Node 版存在 `server/data/recognize-usage.json`
+- Node 版未配置凭据时接口返回 503，面板提示「识曲服务未配置」，其它功能不受影响
+
+核心规则（幻觉过滤、候选计分、何时下结论）都在 `shared/recognize-core.js`，Worker、Node、前端共用同一份实现。
+
 ## API 概览
 
 | 路径 | 说明 |
@@ -195,6 +217,7 @@ npm run worker:dev   # 构建前端 + 启动本地 Worker（http://127.0.0.1:878
 | `GET /api/search?keyword=&type=&platform=` | 搜索（type 分歌曲 / 歌手，platform 可选指定平台） |
 | `GET /api/charts?platform=` | 各平台排行榜 |
 | `GET /api/song/...` | 播放地址 / 歌词 / 音质探测 |
+| `POST /api/recognize` | 听歌识曲（请求体为 16k 单声道 WAV，返回听到的歌词与候选歌曲） |
 | `GET /api/proxy/image?url=` | 图片防盗链代理 |
 | `GET /api/proxy/audio?url=` | 音频防盗链代理（流式转发，支持 Range） |
 | `GET /api/health` | 健康检查 |

@@ -93,3 +93,12 @@ CREATE TABLE IF NOT EXISTS audio_files (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_audio_user_song_q ON audio_files (user_id, song_id, quality);
 CREATE INDEX IF NOT EXISTS idx_audio_user ON audio_files (user_id);
+
+-- ===== 听歌识曲每日次数 =====
+-- 按天（UTC 日期，与 Workers AI 每日额度的重置时刻一致）累计识别次数，
+-- 用来限制每天消耗的 Workers AI 额度，超过上限后 /api/recognize 返回 429。
+-- 识曲接口首次被调用时发现表不存在也会自动按本语句建表，这里保留一份作为表结构的完整记录。
+CREATE TABLE IF NOT EXISTS recognize_usage (
+  day   TEXT PRIMARY KEY,
+  count INTEGER NOT NULL DEFAULT 0
+);

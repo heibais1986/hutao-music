@@ -3,6 +3,7 @@
 // - /api/health|charts|search|song/* 业务接口（复用 ../server/services 全部解析逻辑）
 // - /api/proxy/image|audio 防盗链代理（Workers 下直接流式透传 Response.body，比 Node 版更简单）
 // - /api/version + /downloads/* APK 版本检查与下载（磁盘目录 → R2 对象存储）
+// - /api/recognize 听歌识曲（Workers AI 的 Whisper 转歌词后搜索，D1 记每日次数）
 // - SPA 托管由 wrangler.jsonc 的 assets 配置完成（未匹配资源自动回退 index.html），无需代码
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
@@ -33,6 +34,8 @@ import { resolveViaSongBridge } from '../../server/services/songBridge.js'
 import { registerAccountRoutes } from './account.js'
 // 收藏歌曲的云端音频副本：D1 元数据 + R2 对象，播放/下载不再依赖会失效的第三方直链
 import { registerAudioRoutes } from './audio.js'
+// 听歌识曲：Workers AI 的 Whisper 把歌声转成歌词后再搜索，D1 记录每日次数做总量限制
+import { registerRecognizeRoutes } from './recognize.js'
 
 const app = new Hono()
 
@@ -49,6 +52,8 @@ app.use('/api/*', accessLogger())
 registerAccountRoutes(app)
 // 收藏音频固化与读取（D1 + R2）：注册在业务路由之前，/api/audio/status 先于 /api/audio/:key
 registerAudioRoutes(app)
+// 听歌识曲（Workers AI + D1 每日计数）
+registerRecognizeRoutes(app)
 
 // ==================== 排行榜 ====================
 const chartServices = {

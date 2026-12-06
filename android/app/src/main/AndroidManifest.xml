@@ -65,4 +65,8 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+    <!-- 听歌识曲需要录音。WebView 调用 getUserMedia 时，Capacitor 会自动弹出系统的运行时授权，
+         但清单里必须先声明，否则系统直接拒绝。MODIFY_AUDIO_SETTINGS 是 Capacitor 同一次授权里一并申请的 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 </manifest>
