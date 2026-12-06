@@ -172,7 +172,9 @@ async function resolveAllPendingGeo() {
 // - paths 表按 (ip, path_key) 粒度累加计数
 // 成功后把 flushed 基线推进到当前值，下轮只上报新增量（避免重复累加）
 export async function flush(env) {
-  debugCounter.flushCalls++
+  // 这里原有一句 debugCounter.flushCalls++，但 debugCounter 从未定义，每次落库都会抛
+  // ReferenceError 并被中间件吞掉，导致线上 access_stats 始终是空表（访客统计一直没记上）。
+  // 属于遗留的调试残留，直接删除；落库本身不需要计数。
   if (!env.DB) return 0
   if (Date.now() - lastFlushAt < FLUSH_INTERVAL) return 0
   // 先推进时间戳再执行写入：即使本次失败也只是丢一轮，避免高并发下重复触发
