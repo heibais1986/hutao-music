@@ -63,10 +63,24 @@ async function bumpDailyCount(db, day) {
   }
 }
 
-// 调 Whisper 转写。audio 为 ArrayBuffer。不传 language 让模型自动识别语种（中英文歌都要能认）；
-// 不能开 vad_filter：实测它会把歌声当「非语音」裁掉，只剩零点几秒后被乱认成别的语言
+// 音频转 base64。一次 fromCharCode 传几十万个参数会栈溢出，按 32KB 分块拼接
+function toBase64(buf) {
+  const bytes = new Uint8Array(buf)
+  let s = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000))
+  }
+  return btoa(s)
+}
+
+// 调 Whisper 转写，返回转写文本。
+// 音频必须以 base64 字符串传给 AI 绑定（{ audio: '<base64>' }，与 REST 接口相同）：线上实测直接传
+// ArrayBuffer 会报「5006: Type mismatch of '/audio', 'string' not in 'object'」，传 FormData（multipart）
+// 与数字数组也都被拒绝，三种里只有 base64 可用。
+// 不传 language 让模型自动识别语种（中英文歌都要能认）；不能开 vad_filter：实测它会把歌声当「非语音」
+// 裁掉，只剩零点几秒后被乱认成别的语言
 async function transcribe(ai, audio) {
-  const out = await ai.run(WHISPER_MODEL, { audio })
+  const out = await ai.run(WHISPER_MODEL, { audio: toBase64(audio) })
   // 绑定返回的是 result 本体；兼容 REST 风格的 { result: {... } } 包装
   const r = out && typeof out.text === 'string' ? out : (out?.result || {})
   return String(r?.text ?? '')
@@ -84,7 +98,7 @@ export function registerRecognizeRoutes(app) {
     const declared = Number(c.req.header('content-length') || 0)
     if (declared > MAX_RECOGNIZE_BYTES) return fail(c, 413, `录音过长，单段不能超过 ${MAX_RECOGNIZE_SEC} 秒`)
 
-    // 保持 ArrayBuffer 形态直接交给 AI 绑定（与官方文档的用法一致），校验时再按字节视图解析
+    // 保持 ArrayBuffer 形态读完请求体，校验时按字节视图解析，转写前再转成 base64
     let audio
     try { audio = await c.req.arrayBuffer() } catch { return fail(c, 400, '请求体读取失败') }
     const wav = inspectWav(audio)

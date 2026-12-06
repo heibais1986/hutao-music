@@ -99,6 +99,12 @@ function bestRank(a, b) {
   return Math.min(a, b)
 }
 
+// 候选去重键：同名同歌手视为同一首歌。网易云常把一首歌的多个版本作为多条记录返回，
+// 标题和歌手完全一样，不去重的话候选列表里会连着出现三行相同的歌
+function candidateKey(song) {
+  return `${song.title || ''}|${song.artist || ''}`.replace(/\s+/g, '').toLowerCase()
+}
+
 // 把同一窗内的若干份「按相关度排序」的歌单合成候选：排第 n 的歌得 1/n 分，多份榜单分数相加。
 // lists: [{ songs, rankKey }]，rankKey 为 lyricRank（歌词搜索）或 titleRank（歌名搜索）
 export function rankCandidateLists(lists) {
@@ -106,16 +112,22 @@ export function rankCandidateLists(lists) {
   for (const { songs, rankKey } of lists) {
     (Array.isArray(songs) ? songs : []).slice(0, 10).forEach((song, i) => {
       if (!song || song.id == null) return
-      const old = map.get(song.id)
+      const key = candidateKey(song)
+      const old = map.get(key)
       if (!old) {
-        map.set(song.id, { song, score: 1 / (i + 1), lyricRank: -1, titleRank: -1, [rankKey]: i + 1 })
+        map.set(key, { song, score: 1 / (i + 1), lyricRank: -1, titleRank: -1, [rankKey]: i + 1 })
         return
       }
+      // 同一份榜单里再次出现（同名同歌手的另一条记录）不重复计分，只认排得最靠前的那条
+      if (old[rankKey] >= 0) return
       old.score += 1 / (i + 1)
       old[rankKey] = i + 1
     })
   }
-  return [...map.values()].sort((a, b) => b.score - a.score).slice(0, 8)
+  let list = [...map.values()]
+  // 已经有歌词匹配的结果时，只靠歌名沾边的低名次结果基本是噪音，不再展示
+  if (list.some(c => c.lyricRank > 0)) list = list.filter(c => c.lyricRank > 0 || c.titleRank === 1)
+  return list.sort((a, b) => b.score - a.score).slice(0, 8)
 }
 
 // 把新一窗的候选并入累计结果：同一首歌得分累加、名次取最好的一次、出现段数 +1
