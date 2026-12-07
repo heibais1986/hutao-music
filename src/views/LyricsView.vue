@@ -373,14 +373,21 @@ function onMouseUp(e) {
   }
 }
 
+// 播放条全屏动作行的「设置」按钮通过该事件打开本页设置面板（跨组件不共享 ref）
+function openSettingsFromBar() {
+  mobileSettingsOpen.value = true
+}
+
 onMounted(() => {
   if (showSpectrum.value) {
     registerRingSpec()
   }
+  window.addEventListener('hutao-open-player-settings', openSettingsFromBar)
 })
 
 onUnmounted(() => {
   if (unregisterRingSpec) unregisterRingSpec()
+  window.removeEventListener('hutao-open-player-settings', openSettingsFromBar)
   document.removeEventListener('mousemove', onMouseMove)
   document.removeEventListener('mouseup', onMouseUp)
 })
@@ -785,14 +792,16 @@ watch(ringSpecRef, (el) => {
   /* 手机端歌词页改为全屏沉浸层：盖住顶部导航，保留播放条可操作 */
   .lyrics-view {
     z-index: 130;
+    /* 歌词页内播放条展开为 150px 控制面板（PlayerBar .full-mode），此处局部覆盖高度变量供布局计算 */
+    --player-height: 150px;
   }
 
   .lyrics-container {
     flex-direction: column;
     gap: 18px;
     padding: 20px 16px;
-    /* 预留底部播放条空间，避免歌词被迷你播放器遮挡 */
-    max-height: calc(100vh - var(--player-height) - 90px);
+    /* 预留底部控制面板空间；TabBar 已被本页盖住，不再额外扣除 */
+    max-height: calc(100vh - var(--player-height) - 24px);
   }
 
   /* disc / vinyl / plain 的横向规则优先级更高，这里显式覆盖成上下布局 */

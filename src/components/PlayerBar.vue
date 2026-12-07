@@ -1,5 +1,6 @@
 <template>
-  <div v-show="store.currentSong" class="player-bar" @click="onPlayerBarClick">
+  <!-- full-mode：手机端进入歌词页（全屏播放器）时播放条展开为网易云式控制面板 -->
+  <div v-show="store.currentSong" class="player-bar" :class="{ 'full-mode': isFullPlayer }" @click="onPlayerBarClick">
     <div class="progress-area" ref="progressRef" :class="{ dragging: isDragging }" @click="seekProgress" @mousedown.prevent="startDrag" @touchstart.prevent="startDragTouch">
       <span class="time">{{ formatTime(store.currentTime) }}</span>
       <div class="progress-bar">
@@ -13,9 +14,13 @@
     <div class="player-inner">
       <div class="player-left">
         <div v-if="store.currentSong" class="song-info">
+          <!-- 网易云标志性旋转唱片：圆形封面 + 纹槽 + 中心轴点，播放时匀速转动 -->
           <div class="cover-wrap" @click="onCoverClick">
-            <img :src="store.currentSong.cover" :alt="store.currentSong.title" class="cover" @error="onImgError" />
-            <canvas ref="miniSpecRef" class="mini-spectrum"></canvas>
+            <div class="vinyl" :class="{ spinning: store.isPlaying }">
+              <img :src="store.currentSong.cover" :alt="store.currentSong.title" class="cover" @error="onImgError" />
+              <div class="vinyl-grooves"></div>
+              <div class="vinyl-label"></div>
+            </div>
             <div class="cover-expand">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
             </div>
@@ -23,8 +28,14 @@
           <div class="text">
             <div class="title">{{ store.currentSong.title }}</div>
             <div class="artist" :title="store.currentSong.artist">{{ store.currentSong.artist }}</div>
+            <!-- 手机端副行显示当前歌词（网易云迷你播放条惯例），无歌词时回退歌手名 -->
+            <div class="mini-lyric" :title="lyricLine">{{ lyricLine }}</div>
           </div>
-          <button class="fav-btn" :class="favClass" @click="toggleFav"><span class="fav-heart">&#x2665;</span></button>
+          <button class="fav-btn" :class="favClass" @click="toggleFav" title="收藏">
+            <span class="fav-heart">
+              <svg viewBox="0 0 24 24" width="17" height="17" :fill="isFav ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.5s-7.5-4.7-9.3-9.2C1.4 8 3.2 4.9 6.4 4.9c2 0 3.6 1.1 4.6 2.7 1-1.6 2.6-2.7 4.6-2.7 3.2 0 5 3.1 3.7 6.4-1.8 4.5-9.3 9.2-9.3 9.2z"/></svg>
+            </span>
+          </button>
         </div>
         <div v-else class="song-info empty">
           <div class="text">
@@ -34,34 +45,70 @@
         </div>
       </div>
 
+      <!-- 全屏播放器动作行（仅手机歌词页显示）：收藏 / 下载 / 睡眠 / 设置，对应网易云唱盘页下方一排 -->
+      <div class="action-row">
+        <button class="ctrl-btn fav-btn" :class="favClass" @click="toggleFav" title="收藏">
+          <span class="fav-heart">
+            <svg viewBox="0 0 24 24" width="19" height="19" :fill="isFav ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.5s-7.5-4.7-9.3-9.2C1.4 8 3.2 4.9 6.4 4.9c2 0 3.6 1.1 4.6 2.7 1-1.6 2.6-2.7 4.6-2.7 3.2 0 5 3.1 3.7 6.4-1.8 4.5-9.3 9.2-9.3 9.2z"/></svg>
+          </span>
+        </button>
+        <button v-if="downloadUrl" class="ctrl-btn" :disabled="dlBusy" :title="dlBusy ? '正在下载…' : '下载到本地'" @click="downloadSong">
+          <svg v-if="dlBusy" class="dl-spin" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.2-8.56" /></svg>
+          <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="3" x2="12" y2="15" /></svg>
+        </button>
+        <div class="sleep-wrap" ref="sleepWrapFull">
+          <button class="ctrl-btn sleep-btn" :class="{ active: sleepActive }" @click.stop="toggleSleepMenu" title="睡眠定时">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-5.4-5.4c0-1.77.86-3.34 2.18-4.32C12.86 3.08 12.44 3 12 3z"/></svg>
+            <span v-if="sleepActive" class="sleep-countdown">{{ sleepRemainingLabel }}</span>
+          </button>
+          <transition name="fade">
+            <div v-if="showSleepMenu" class="sleep-menu">
+              <div class="quality-menu-title">睡眠定时</div>
+              <div class="sleep-option" :class="{ active: !sleepActive }" @click="selectSleepMinutes(0)">关闭</div>
+              <div v-for="m in sleepPresets" :key="m" class="sleep-option" :class="{ active: sleepActive && sleepMinutes === m }" @click="selectSleepMinutes(m)">{{ m }} 分钟后</div>
+              <div v-if="sleepActive" class="sleep-hint">剩余 {{ sleepRemainingLabel }}</div>
+            </div>
+          </transition>
+        </div>
+        <button class="ctrl-btn" @click="openPlayerSettings" title="播放器设置">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+
       <div class="player-center">
         <div class="controls">
           <!-- mode-on：手机端无 title 悬浮提示，靠高亮表明当前已不是默认的顺序播放 -->
           <button class="ctrl-btn mode-btn" :class="{ 'mode-on': store.playMode !== 'sequence' }" @click="store.togglePlayMode" :title="playModeText">
-            <!-- 顺序播放：列表+播放箭头 -->
-            <svg v-if="store.playMode === 'sequence'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <!-- 顺序播放：循环箭头 -->
+            <svg v-if="store.playMode === 'sequence'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/>
               <polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>
             </svg>
-            <!-- 单曲循环：圆形箭头+1 -->
-            <svg v-else-if="store.playMode === 'loop'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <!-- 单曲循环：循环箭头+1 -->
+            <svg v-else-if="store.playMode === 'loop'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/>
               <polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>
               <text x="12" y="15" font-size="8" text-anchor="middle" fill="currentColor" stroke="none" font-weight="bold">1</text>
             </svg>
             <!-- 随机播放：交叉箭头 -->
-            <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/>
               <polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/>
               <line x1="4" y1="4" x2="9" y2="9"/>
             </svg>
           </button>
-          <button class="ctrl-btn prev-btn" @click="store.playPrev">&#x23EE;</button>
-          <button class="ctrl-btn play-btn" @click="store.togglePlay">
-            <span v-if="store.isPlaying">&#x23F8;</span>
-            <span v-else>&#x25B6;</span>
+          <!-- 上一首/下一首：网易云式实心跳过图标（竖条+三角） -->
+          <button class="ctrl-btn prev-btn" @click="store.playPrev" title="上一首">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="5" y="5" width="2.4" height="14" rx="1.2"/><path d="M20 6.4v11.2a1 1 0 0 1-1.56.83L9.6 12.83a1 1 0 0 1 0-1.66l8.84-5.6A1 1 0 0 1 20 6.4z"/></svg>
           </button>
-          <button class="ctrl-btn next-btn" @click="store.playNext">&#x23ED;</button>
+          <!-- 播放/暂停：桌面与全屏为圆环描边键（网易云唱盘页标志），手机迷你条为纯图标 -->
+          <button class="ctrl-btn play-btn" @click="store.togglePlay" :title="store.isPlaying ? '暂停' : '播放'">
+            <svg v-if="store.isPlaying" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="6.5" y="5" width="3.6" height="14" rx="1.6"/><rect x="13.9" y="5" width="3.6" height="14" rx="1.6"/></svg>
+            <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M8.5 5.9v12.2a1 1 0 0 0 1.53.85l9.6-6.1a1 1 0 0 0 0-1.7l-9.6-6.1A1 1 0 0 0 8.5 5.9z"/></svg>
+          </button>
+          <button class="ctrl-btn next-btn" @click="store.playNext" title="下一首">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="16.6" y="5" width="2.4" height="14" rx="1.2"/><path d="M4 6.4v11.2a1 1 0 0 0 1.56.83l8.84-5.6a1 1 0 0 0 0-1.66L5.56 5.57A1 1 0 0 0 4 6.4z"/></svg>
+          </button>
           <button class="ctrl-btn spectrum-btn" :class="{ active: showSpectrum }" @click="toggleSpectrum" title="频谱开关">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
               <rect x="4" y="14" width="3" height="6" rx="1"/>
@@ -89,7 +136,10 @@
               <span class="color-dot amber"></span>
             </button>
           </template>
-          <button class="ctrl-btn playlist-toggle-btn" @click="store.togglePlaylist" :class="{ active: store.showPlaylist }">&#x2630;</button>
+          <!-- 播放列表：网易云式队列图标（两横+播放三角+短横） -->
+          <button class="ctrl-btn playlist-toggle-btn" @click="store.togglePlaylist" :class="{ active: store.showPlaylist }" title="播放列表">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="11.5" x2="20" y2="11.5"/><path d="M4 16.5v5l4.2-2.5z" fill="currentColor" stroke="none"/><line x1="11.5" y1="19" x2="20" y2="19"/></svg>
+          </button>
         </div>
       </div>
 
@@ -122,7 +172,9 @@
             </div>
           </transition>
         </div>
-        <button class="ctrl-btn" :class="{ active: store.showLyricsPanel }" @click="store.showLyricsPanel = !store.showLyricsPanel" title="歌词面板">&#x1F3B5;</button>
+        <button class="ctrl-btn" :class="{ active: store.showLyricsPanel }" @click="store.showLyricsPanel = !store.showLyricsPanel" title="歌词面板">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+        </button>
         <button class="ctrl-btn" :class="{ active: store.desktopLyrics }" @click="store.desktopLyrics = !store.desktopLyrics" title="桌面歌词">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M21 2H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h7v2H8v2h8v-2h-2v-2h7c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H3V4h18v12z"/></svg>
         </button>
@@ -137,7 +189,9 @@
           </svg>
         </button>
         <div class="volume-wrap" ref="volumeWrapRef">
-          <button class="ctrl-btn" @click.stop="toggleVolumePopup" @mouseenter="showVolumePopup = true">&#x1F50A;</button>
+          <button class="ctrl-btn" @click.stop="toggleVolumePopup" @mouseenter="showVolumePopup = true" title="音量">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z" fill="currentColor" stroke="none"/><path v-if="store.volume > 0" d="M15.5 8.5a5 5 0 0 1 0 7"/><path v-if="store.volume > 0.5" d="M18.5 5.5a9 9 0 0 1 0 13"/><line v-if="store.volume === 0" x1="16" y1="9" x2="22" y2="15"/><line v-if="store.volume === 0" x1="22" y1="9" x2="16" y2="15"/></svg>
+          </button>
           <transition name="fade">
             <div v-if="showVolumePopup" class="volume-popup" @mouseenter="showVolumePopup = true" @mouseleave="showVolumePopup = false" @click.stop>
               <div class="volume-popup-track" ref="volumeRef" @mousedown.prevent="startVolumeDrag" @touchstart.prevent="startVolumeDragTouch">
@@ -210,7 +264,7 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { usePlayerStore } from '../stores/player'
 import { getFavorites, addFavorite, removeFavorite } from '../utils/storage'
 import { getSongUrl, getLyrics } from '../services/api'
@@ -221,18 +275,20 @@ import { cloudAudioFor, cloudAudioUrl, ensureAudioCached } from '../services/aud
 import { prefetchNextAudio, getCachedAudioUrl, releaseCache } from '../services/nextSongCache'
 // 睡眠定时：到点自动暂停；倒计时由模块统一维护，播放条只负责展示与暂停
 import { sleepActive, sleepMinutes, sleepRemainingLabel, sleepPresets, setSleepTimer, onSleepExpire } from '../utils/sleepTimer'
-import { initAudioGraph, enableSpectrumGraph, setGraphVolume, resumeAudio, setSpectrumActive, registerCanvas, isGraphActive } from '../utils/spectrum'
+import { initAudioGraph, enableSpectrumGraph, setGraphVolume, resumeAudio, setSpectrumActive, isGraphActive } from '../utils/spectrum'
 import { nativeUpdateState, nativeSetPlaybackActive, nativeIsOtherAppPlaying, nativeStartResumeWatch, nativeStopResumeWatch, registerNativeMediaCommands, unregisterNativeMediaCommands, isNativeApp, nativeClearHeadsetPause, watchWebAudioOutputDisconnect, resolvePlayCommandTarget, isStartupPauseRecoverable } from '../utils/nativeMedia'
 import Playlist from './Playlist.vue'
 import AudioVisualizer from './AudioVisualizer.vue'
 
 const store = usePlayerStore()
 const router = useRouter()
+const route = useRoute()
+// 手机歌词页 = 全屏播放器：播放条在此路由展开为网易云式控制面板（样式见 .full-mode 媒体查询）
+const isFullPlayer = computed(() => route.path === '/lyrics')
 const progressRef = ref(null)
 const volumeRef = ref(null)
 const lyricsRef = ref(null)
 const lyricActiveEl = ref(null)
-const miniSpecRef = ref(null)
 const isFav = ref(false)
 const downloadUrl = ref('')
 const anim = ref('')
@@ -300,6 +356,13 @@ const volumeWrapRef = ref(null)
 // 睡眠定时菜单展开状态
 const showSleepMenu = ref(false)
 const sleepWrap = ref(null)
+// 全屏动作行里的第二份睡眠菜单入口：与右侧共用 showSleepMenu，外部点击关闭需同时认两个容器
+const sleepWrapFull = ref(null)
+
+// 全屏动作行的设置按钮：通知歌词页打开它的播放器设置面板（样式/频谱/睡眠等都在那里）
+function openPlayerSettings() {
+  window.dispatchEvent(new CustomEvent('hutao-open-player-settings'))
+}
 
 function toggleVolumePopup() {
   showVolumePopup.value = !showVolumePopup.value
@@ -336,7 +399,8 @@ function selectSleepMinutes(minutes) {
 function onDocClick(e) {
   if (qualityWrap.value && !qualityWrap.value.contains(e.target)) showQualityMenu.value = false
   if (volumeWrapRef.value && !volumeWrapRef.value.contains(e.target)) showVolumePopup.value = false
-  if (sleepWrap.value && !sleepWrap.value.contains(e.target)) showSleepMenu.value = false
+  const inSleep = (sleepWrap.value && sleepWrap.value.contains(e.target)) || (sleepWrapFull.value && sleepWrapFull.value.contains(e.target))
+  if (!inSleep) showSleepMenu.value = false
 }
 
 // 切换音质：保存偏好，若正在播放则重新获取当前歌曲的对应音质地址并保持进度
@@ -385,6 +449,13 @@ const parsedLyrics = computed(() => {
     }
   }
   return result.sort((a, b) => a.time - b.time)
+})
+
+// 迷你播放条副行：当前唱到的歌词（网易云惯例）；还没唱到或无歌词时回退歌手名
+const lyricLine = computed(() => {
+  const line = parsedLyrics.value[store.currentLyricIndex]
+  const text = line ? line.text.trim() : ''
+  return text || store.currentSong?.artist || ''
 })
 
 // 点击封面：先关闭播放列表，再打开歌词界面
@@ -490,7 +561,6 @@ const RESUME_WAIT_RETRY_MS = 3000
 const RESUME_WAIT_MAX_RETRIES = 20
 let resumeWaitTimer = null
 let resumeWaitRetries = 0
-let unregisterMiniSpec = null
 // 网页版「耳机/蓝牙断开」监听的卸载函数（App 内由原生插件负责，返回空函数）
 let unwatchHeadset = null
 // 进度落盘节流：timeupdate 约每秒 4 次，不必每次都写 localStorage。
@@ -613,20 +683,6 @@ function onFirstGesture() {
     }
   }
   resumeAudio()
-}
-
-// 注册播放条封面上的迷你频谱画布（封面在 v-if 内，需在歌曲渲染完成后调用）
-function registerMiniSpectrum() {
-  if (!miniSpecRef.value || unregisterMiniSpec) return
-  unregisterMiniSpec = registerCanvas(miniSpecRef.value, {
-    bars: 18,
-    colors: ['#a5b4fc'],
-    mirror: false,
-    idleHeight: 0.2,
-    glow: true,
-    peak: true
-  })
-  setSpectrumActive(store.isPlaying)
 }
 
 // 清除中断续播标记与所有重试定时器；用户主动暂停/切歌/播放失败时调用
@@ -1392,7 +1448,6 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
   getFavorites().then(list => {
     if (store.currentSong?.id === song.id) isFav.value = list.some(s => s.id === song.id)
   }).catch(() => {})
-  nextTick(() => registerMiniSpectrum())
 
   let url = ''
   let direct = ''
@@ -1767,7 +1822,6 @@ onMounted(() => {
       forceRefresh: true
     })
   }
-  nextTick(() => registerMiniSpectrum())
 })
 
 onUnmounted(() => {
@@ -1775,7 +1829,6 @@ onUnmounted(() => {
   clearInterruptionResume()
   if (isNativeApp()) nativeSetPlaybackActive(false)
   if (playFailedTimer) clearTimeout(playFailedTimer)
-  if (unregisterMiniSpec) unregisterMiniSpec()
   if (unwatchHeadset) { unwatchHeadset(); unwatchHeadset = null }
   // 组件销毁前保存进度，避免路由切换/WebView 重载丢失续播位置。
   saveProgressOnHide()
@@ -1921,30 +1974,56 @@ onUnmounted(() => {
   height: 52px;
   flex-shrink: 0;
   cursor: pointer;
-  border-radius: 12px;
+  border-radius: 50%;
   overflow: hidden;
   box-shadow: 0 4px 14px rgba(20, 20, 35, 0.18);
 }
 
 .cover-wrap:hover .cover-expand { opacity: 1; }
 
+/* 旋转唱片：封面裁成圆形，播放时整盘匀速转动，暂停时停在当前角度 */
+.vinyl {
+  position: absolute;
+  inset: 0;
+  animation: vinyl-spin 16s linear infinite;
+  animation-play-state: paused;
+}
+
+.vinyl.spinning { animation-play-state: running; }
+
+@keyframes vinyl-spin {
+  to { transform: rotate(360deg); }
+}
+
 .song-info .cover {
   width: 52px;
   height: 52px;
-  border-radius: 12px;
+  border-radius: 50%;
   object-fit: cover;
   display: block;
 }
 
-/* 迷你频谱：覆盖在封面的底部，播放时随节奏跳动 */
-.mini-spectrum {
+/* 唱片纹槽：细密同心圆压纹，叠在封面上营造黑胶质感 */
+.vinyl-grooves {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 45%;
+  inset: 0;
+  border-radius: 50%;
+  background: repeating-radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 0) 0 2px, rgba(0, 0, 0, 0.16) 2px 3px);
+  box-shadow: inset 0 0 0 2px rgba(0, 0, 0, 0.45);
   pointer-events: none;
-  opacity: 0.85;
+}
+
+/* 中心轴点：浅色小圆+深色轴孔 */
+.vinyl-label {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 13px;
+  height: 13px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(0, 0, 0, 0.55) 0 2.5px, var(--bg-secondary) 2.5px 100%);
+  pointer-events: none;
 }
 
 .cover-expand {
@@ -1956,7 +2035,7 @@ onUnmounted(() => {
   background: rgba(0, 0, 0, 0.45);
   opacity: 0;
   transition: opacity 0.2s;
-  border-radius: 12px;
+  border-radius: 50%;
   color: white;
 }
 
@@ -1983,6 +2062,10 @@ onUnmounted(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* 歌词副行与全屏动作行：桌面不显示，仅在手机端对应形态启用 */
+.mini-lyric { display: none; }
+.action-row { display: none; }
 
 .song-info.empty .text .title { color: var(--text-muted); }
 
@@ -2081,21 +2164,20 @@ onUnmounted(() => {
   color: var(--accent);
 }
 
-/* 网易云标志性红色圆形播放键：全站唯一实底按钮突出主操作 */
+/* 网易云唱盘页式圆环播放键：描边圆环+实心图标，替代原来的实底红圆 */
 .play-btn {
-  width: 44px;
-  height: 44px;
-  font-size: 16px;
-  color: #fff !important;
-  background: var(--gradient-accent);
-  box-shadow: 0 6px 18px rgba(236, 65, 65, 0.34);
+  width: 46px;
+  height: 46px;
+  color: var(--text-primary);
+  background: transparent;
+  border: 2px solid currentColor;
+  box-shadow: none;
 }
 
 .play-btn:hover {
-  color: #fff;
-  opacity: 0.92;
-  background: var(--gradient-accent);
-  transform: scale(1.03);
+  color: var(--accent);
+  background: var(--bg-hover);
+  transform: scale(1.04);
 }
 
 /* ===== 右：音质 / 歌词 / 音量 ===== */
@@ -2447,26 +2529,27 @@ onUnmounted(() => {
   .song-info .text .artist { max-width: 140px; }
 }
 
-/* ===== 手机端：悬浮迷你播放卡，贴在 TabBar 上方 ===== */
+/* ===== 手机端：网易云式迷你播放条（贴 TabBar 的整宽平条 + 顶部发丝进度线） ===== */
 @media (max-width: 767px) {
   .player-bar {
-    left: 10px;
-    right: 10px;
-    bottom: calc(var(--tabbar-height) + 10px);
+    left: 0;
+    right: 0;
+    bottom: var(--tabbar-height);
     height: var(--player-height);
-    border: 1px solid var(--border-color);
-    border-radius: 18px;
-    background: color-mix(in srgb, var(--bg-secondary) 94%, transparent);
-    box-shadow: 0 14px 34px rgba(20, 20, 35, 0.2);
+    border: none;
+    border-top: 1px solid var(--border-color);
+    border-radius: 0;
+    background: color-mix(in srgb, var(--bg-secondary) 96%, transparent);
+    box-shadow: 0 -6px 24px rgba(20, 20, 35, 0.08);
     /* 不能裁切：播放列表浮层从播放条上方展开，overflow:hidden 会让它完全不可见 */
     overflow: visible;
   }
 
-  /* 进度线贴卡片底部，更接近网易云 App 的迷你播放器 */
+  /* 发丝进度线贴条顶、通栏无内边距，与网易云迷你播放器一致 */
   .progress-area {
-    top: auto;
-    bottom: 0;
-    height: 16px;
+    top: 0;
+    bottom: auto;
+    height: 12px;
     padding: 0;
     gap: 0;
   }
@@ -2476,19 +2559,21 @@ onUnmounted(() => {
   }
 
   .progress-bar {
-    height: 16px;
-    padding: 0 12px;
+    height: 12px;
+    padding: 0;
   }
 
   .progress-track,
   .progress-bar:hover .progress-track {
     height: 2px;
-    border-radius: 2px;
+    border-radius: 0;
   }
 
   .progress-fill,
   .progress-bar:hover .progress-fill {
     height: 2px;
+    border-radius: 0;
+    background: var(--accent);
   }
 
   .progress-thumb {
@@ -2503,11 +2588,12 @@ onUnmounted(() => {
   .player-inner {
     flex-wrap: nowrap;
     align-items: center;
-    gap: 8px;
-    padding: 0 10px 6px;
+    gap: 10px;
+    padding: 0 12px;
+    height: 100%;
   }
 
-  /* 第一行信息占满剩余宽度 */
+  /* 信息区占满剩余宽度：唱片 + 歌名/歌词副行 */
   .player-left {
     width: auto;
     flex: 1;
@@ -2520,9 +2606,8 @@ onUnmounted(() => {
 
   .cover-wrap,
   .song-info .cover {
-    width: 42px;
-    height: 42px;
-    border-radius: 10px;
+    width: 44px;
+    height: 44px;
   }
 
   .song-info .text {
@@ -2536,18 +2621,27 @@ onUnmounted(() => {
     font-weight: 700;
   }
 
+  /* 副行改唱当前歌词（网易云惯例），歌手名让位 */
   .song-info .text .artist {
-    max-width: none;
-    font-size: 11px;
-    margin-top: 2px;
+    display: none;
   }
 
-  /* 手机端收藏按钮放到播放条太挤，隐藏（歌词页仍可收藏） */
+  .mini-lyric {
+    display: block;
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 2px;
+    max-width: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 迷你条只留「播放 + 播放列表」两个键（网易云同款），其余收进全屏播放器 */
   .fav-btn {
     display: none;
   }
 
-  /* 控制区保留「播放模式 / 播放 / 下一首 / 播放列表」，上一首仍隐藏给模式按钮腾出宽度 */
   .player-center {
     width: auto;
     flex: 0 0 auto;
@@ -2560,46 +2654,45 @@ onUnmounted(() => {
     justify-content: flex-end;
   }
 
+  .mode-btn,
   .prev-btn,
+  .next-btn,
   .spectrum-btn,
   .style-btn,
   .color-btn {
     display: none;
   }
 
-  /* 手机端切模式的反馈：顺序播放保持常规灰色，单曲循环/随机播放用主题色点亮。
-     规则只写在媒体查询内，不影响桌面/平板原有的纯图标样式。 */
-  .mode-btn.mode-on {
-    color: var(--accent);
-  }
-
   .ctrl-btn {
-    width: 30px;
-    height: 30px;
-    font-size: 15px;
+    width: 34px;
+    height: 34px;
+    color: var(--text-primary);
   }
 
+  /* 迷你条播放键为纯图标（无圆环），与网易云迷你播放器一致 */
   .play-btn {
-    width: 38px;
-    height: 38px;
-    font-size: 15px;
+    width: 34px;
+    height: 34px;
+    border: none;
+    background: transparent;
   }
 
-  /* 手机上隐藏右侧不常用控件（音质、歌词面板、桌面歌词、下载、静音、音量），仅保留唯一的睡眠定时 */
+  .play-btn svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .play-btn:hover {
+    background: transparent;
+    transform: none;
+  }
+
+  /* 右侧整组隐藏：睡眠/收藏/下载等已收进全屏播放器动作行与设置面板 */
   .player-right {
-    display: flex;
-    width: auto;
-  }
-
-  .player-right > :not(.sleep-wrap) {
     display: none;
   }
 
-  .sleep-menu {
-    right: -6px;
-  }
-
-  /* 手机端取消频谱设置与频谱覆盖层，仅保留封面上的迷你频谱 */
+  /* 手机端取消频谱设置与频谱覆盖层，唱片旋转承担「正在播放」的动效 */
   .spectrum-overlay {
     display: none;
   }
@@ -2607,13 +2700,150 @@ onUnmounted(() => {
   .lyrics-panel {
     border-radius: 16px 16px 0 0;
   }
+
+  /* ===== 全屏播放器（歌词页）：播放条展开为网易云唱盘页控制面板 =====
+     高度 150px 与 LyricsView 手机端局部 --player-height 保持一致 */
+  .player-bar.full-mode {
+    display: flex;
+    flex-direction: column;
+    height: 150px;
+    bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    background: color-mix(in srgb, var(--bg-secondary) 90%, transparent);
+    box-shadow: 0 -10px 30px rgba(20, 20, 35, 0.12);
+  }
+
+  /* 进度行回到流内并带时间读数，置于面板最上 */
+  .full-mode .progress-area {
+    position: static;
+    height: 26px;
+    padding: 0 16px;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .full-mode .progress-area .time {
+    display: block;
+    font-size: 10px;
+    min-width: 32px;
+  }
+
+  .full-mode .progress-bar {
+    height: 14px;
+  }
+
+  .full-mode .progress-track,
+  .full-mode .progress-bar:hover .progress-track {
+    height: 3px;
+    border-radius: 2px;
+  }
+
+  .full-mode .progress-fill,
+  .full-mode .progress-bar:hover .progress-fill {
+    height: 3px;
+    border-radius: 2px;
+  }
+
+  .full-mode .progress-thumb {
+    display: block;
+    width: 10px;
+    height: 10px;
+  }
+
+  .full-mode .progress-area.dragging .progress-thumb {
+    opacity: 1;
+  }
+
+  .full-mode .player-inner {
+    flex: 1;
+    height: auto;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    padding: 0 12px;
+  }
+
+  .full-mode .player-left,
+  .full-mode .player-right {
+    display: none;
+  }
+
+  /* 动作行：收藏 / 下载 / 睡眠 / 设置 */
+  .full-mode .action-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 34px;
+  }
+
+  .full-mode .action-row .ctrl-btn {
+    width: 34px;
+    height: 34px;
+    color: var(--text-secondary);
+  }
+
+  .full-mode .action-row .fav-btn {
+    display: flex;
+    margin-left: 0;
+  }
+
+  .full-mode .action-row .fav-btn.favorited {
+    color: #ef4444;
+  }
+
+  /* 控制行：模式 / 上一首 / 圆环播放 / 下一首 / 队列 */
+  .full-mode .player-center {
+    width: 100%;
+  }
+
+  .full-mode .controls {
+    justify-content: center;
+    gap: 24px;
+  }
+
+  .full-mode .mode-btn,
+  .full-mode .prev-btn,
+  .full-mode .next-btn {
+    display: flex;
+  }
+
+  .full-mode .ctrl-btn {
+    width: 36px;
+    height: 36px;
+    color: var(--text-secondary);
+  }
+
+  .full-mode .mode-btn.mode-on {
+    color: var(--accent);
+  }
+
+  .full-mode .play-btn {
+    width: 54px;
+    height: 54px;
+    border: 2px solid currentColor;
+    color: var(--text-primary);
+  }
+
+  .full-mode .play-btn svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .full-mode .play-btn:hover {
+    background: var(--bg-hover);
+    transform: scale(1.04);
+  }
+
+  .full-mode .sleep-menu {
+    right: -40px;
+  }
 }
 
-/* ===== 窄屏手机（≤420px）：播放条多出模式按钮，收紧间距与封面，把歌名宽度补回来。
-       阈值取 420，大屏手机（430px 以上）仍保持原有的 42px 封面与间距 ===== */
+/* ===== 窄屏手机（≤420px）：收紧间距与唱片尺寸，把歌名宽度补回来 ===== */
 @media (max-width: 420px) {
   .player-inner {
-    gap: 6px;
+    gap: 8px;
+    padding: 0 10px;
   }
 
   .song-info {
@@ -2622,12 +2852,20 @@ onUnmounted(() => {
 
   .cover-wrap,
   .song-info .cover {
-    width: 38px;
-    height: 38px;
+    width: 40px;
+    height: 40px;
   }
 
   .controls {
     gap: 0;
+  }
+
+  .full-mode .controls {
+    gap: 16px;
+  }
+
+  .full-mode .action-row {
+    gap: 26px;
   }
 }
 </style>

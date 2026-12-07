@@ -7,6 +7,7 @@ android {
         applicationId "com.hutao.music"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
+        // 1.7.1：播放栏改版为网易云风格（手机迷你条 + 全屏播放台，黑胶唱片封面、圆环播放键）
         // 1.7.0：新增听歌识曲（搜索页麦克风入口，听 15–45 秒外部歌声认出歌曲，需要录音权限）
         // 1.6.9：修复 QQ 音乐等歌曲云端固化失败、副本标记在同步后丢失；固化状态改为如实显示
         // 1.6.8：修复 Android 16 手机后台播放被其他 app 打断后无法自动恢复播放
@@ -18,8 +19,8 @@ android {
         // 1.6.2：播放时预缓存下一首歌，切歌直接播放无需缓冲
         // 1.6.1：修复注册接口线上 500；修复暂停后通知栏点播放「响一下就停」
         // 1.6.0：注册登录 + 云端收藏同步 + 收藏歌曲服务器音频副本（源链接失效也能播放/下载）
-        versionCode 40
-        versionName "1.7.0"
+        versionCode 41
+        versionName "1.7.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
