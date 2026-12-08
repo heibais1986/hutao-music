@@ -561,6 +561,12 @@ const RESUME_WAIT_RETRY_MS = 3000
 const RESUME_WAIT_MAX_RETRIES = 20
 let resumeWaitTimer = null
 let resumeWaitRetries = 0
+// 【1.7.2】正在等待系统归还焦点：既包括被打断后的自动续播，也包括用户手动点播放
+// 却被系统延迟授予的情况。
+// 原实现只在续播场景挂兜底重试，手动点播放遇到延迟获焦时没人再问一次，
+// 而系统排队中的延迟请求可能早已失效（对方重新申请焦点会把它顶掉），
+// 于是永远等不到 AUDIOFOCUS_GAIN，表现为「点了播放没反应，必须切回 App」。
+let waitingForFocus = false
 // 网页版「耳机/蓝牙断开」监听的卸载函数（App 内由原生插件负责，返回空函数）
 let unwatchHeadset = null
 // 进度落盘节流：timeupdate 约每秒 4 次，不必每次都写 localStorage。
@@ -706,6 +712,8 @@ function clearInterruptionResume() {
     resumeWaitTimer = null
   }
   resumeWaitRetries = 0
+  // 等待焦点的标记同样作废：用户已主动暂停/切歌，不再需要自动拿焦点
+  waitingForFocus = false
   stopResumePolling()
   // 原生看门狗同步停止：续播意图已不存在，后台不再需要等待打断方结束
   if (isNativeApp()) nativeStopResumeWatch()
@@ -791,6 +799,7 @@ async function playAudio() {
     const focusSeq = ++nativeFocusRequestSeq
     const focus = await nativeSetPlaybackActive(true)
     if (seq !== loadSeq || focusSeq !== nativeFocusRequestSeq) return 'stale'
+    console.log('[hutao] 焦点结果 granted=' + !!focus.granted + ' delayed=' + !!focus.delayed)
     if (!focus.granted) {
       nativeAudioFocusGranted = false
       // 【修复】系统拒绝焦点时不再直接清掉续播意图。
@@ -817,10 +826,15 @@ async function playAudio() {
       // 系统的 AUDIOFOCUS_GAIN 回调就永远不来，等待会变成死路。
       // 这里统一在 playAudio 内部收口：本函数既可能被续播流程直接调用，
       // 也可能被 store.isPlaying 的监听器调用，两条路径都要能兜住。
-      if (resumePending) scheduleResumeWaitRetry()
+      // 【1.7.2】手动点播放遇到延迟获焦同样要挂重试：原生侧在「对方已静默」时
+      // 会丢弃陈旧的延迟请求重新申请，网页这边必须再问一次才能拿到 GRANTED。
+      waitingForFocus = true
+      scheduleResumeWaitRetry()
       return 'waiting'
     }
     nativeAudioFocusGranted = true
+    // 焦点已到手：不再需要「等焦点」的兜底重试
+    waitingForFocus = false
   }
   // 等待焦点期间用户可能已暂停或切歌，不能再把旧请求恢复出声。
   if (seq !== loadSeq || (!store.isPlaying && !resumeAfterInterruption)) return 'cancelled'
@@ -850,6 +864,8 @@ function onAudioPlay() {
   // 当成主动暂停吞掉，表现为被打断后不自动续播。
   intentionalPausePending = false
   if (!store.isPlaying) store.isPlaying = true
+  // 媒体确实起播：等焦点的兜底重试使命完成
+  waitingForFocus = false
   // 媒体确实起播：原生看门狗的使命（等待打断方结束）已经完成，立刻停掉。
   // 不能等下面的 800ms 稳定期——后台时该定时器会被 Chromium 节流到秒级甚至分钟级，
   // 看门狗会在这段时间里反复向网页派发恢复指令，白白消耗 IPC 与电量。
@@ -974,18 +990,34 @@ function scheduleResumeWaitRetry() {
   if (resumeWaitTimer) return
   resumeWaitTimer = setTimeout(() => {
     resumeWaitTimer = null
-    if (!resumeAfterInterruption) return
+    // 续播意图已被清除（用户暂停/切歌）且不是「手动点播放等焦点」：不必再试
+    if (!resumeAfterInterruption && !waitingForFocus) return
     // 媒体已经在播说明已经恢复，不必重试
-    if (audio && !audio.paused && !audio.ended && !audio.error) return
+    if (audio && !audio.paused && !audio.ended && !audio.error) {
+      waitingForFocus = false
+      return
+    }
     if (resumeWaitRetries >= RESUME_WAIT_MAX_RETRIES) {
-      // 反复拿不到焦点：放弃自动续播（断点已落盘，用户可手动播放），
-      // 同时把原生看门狗留着兜底——它会在对方真正静默后再次派发恢复指令
+      // 反复拿不到焦点：网页侧不再自己重试（继续重试只是在反复读同一个陈旧状态），
+      // 把原生看门狗留着兜底——它会在对方真正静默后再次派发恢复指令，
+      // 且原生侧的「焦点保鲜」会在通道空闲时丢弃陈旧请求重新申请焦点。
       console.log('[hutao] 等待焦点重试次数用尽，交给原生看门狗兜底')
+      waitingForFocus = false
       nativeStartResumeWatch()
       return
     }
     resumeWaitRetries++
-    resumeInterruptedAudio(true)
+    if (resumeAfterInterruption) {
+      resumeInterruptedAudio(true)
+    } else {
+      // 手动点播放被系统延迟授予：重新走一次发声入口。
+      // 原生侧此时会做「焦点保鲜」——确认系统里已无人出声就丢弃陈旧的延迟请求
+      // 并重新申请，通道空闲时立刻拿到 GRANTED，媒体随即出声。
+      const seq = loadSeq
+      playAudio().then(status => {
+        if (seq === loadSeq && status === 'playing') waitingForFocus = false
+      })
+    }
   }, RESUME_WAIT_RETRY_MS)
 }
 
@@ -1042,6 +1074,7 @@ async function resumeInterruptedAudio(focusReturned = false) {
   resumeAudio()
   if (store.isPlaying) {
     playAudio().then(status => {
+      console.log('[hutao] 续播尝试结果 =', status)
       // 'waiting'（延迟获焦）的兜底重试已在 playAudio 内部统一挂好，这里不重复处理
       if (status !== 'failed' || !resumeAfterInterruption) return
       store.isPlaying = false

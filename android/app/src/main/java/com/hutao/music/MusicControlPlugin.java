@@ -103,11 +103,16 @@ public class MusicControlPlugin extends Plugin {
     // 丢掉就再没有第二次机会 —— 表现为「被其他 app 打断后彻底没法恢复播放」。
     // 现在改为周期性重派，直到网页恢复成功（网页会调 stopResumeWatch）或超时放弃。
     private static final long RESUME_REDISPATCH_INTERVAL_MS = 3000;
-    private static final long RESUME_CONFIRM_TIMEOUT_MS = 20000;
+    // 网页长时间没确认后的低频重派间隔：网页可能只是被厂商冻结了十几秒，
+    // 一旦停机这一轮就再没有第二次机会，超时后不停机、改为低频重派继续等。
+    private static final long RESUME_SLOW_REDISPATCH_INTERVAL_MS = 15000;
+    // 等待网页确认的时长（毫秒）：原实现只有 20 秒，WebView 被冻结十几秒就会被判超时停机。
+    private static final long RESUME_CONFIRM_TIMEOUT_MS = 90000;
     // 看门狗的总时长上限：从本轮等待开始算起，超过就整体收工。
     // 兜底场景是「网页反复拿不到焦点、只能靠看门狗反复派发」，
     // 没有上限就会一直重试下去（保活音轨 + 周期 IPC），白白耗电。
-    private static final long RESUME_WATCH_MAX_DURATION_MS = 10 * 60 * 1000;
+    // 30 分钟：对方（视频 / 长音频）播放很久才结束时，仍然应该能自动恢复。
+    private static final long RESUME_WATCH_MAX_DURATION_MS = 30 * 60 * 1000;
     private boolean resumeWatchRunning = false;
     private long resumeWatchSilenceStart = 0;
     private final Runnable resumeWatchRunnable = this::resumeWatchTick;
@@ -115,6 +120,9 @@ public class MusicControlPlugin extends Plugin {
     // resumeWatchConfirmUntil 为 0 表示还没派发过；非 0 表示正在等网页确认
     private long resumeWatchConfirmUntil = 0;
     private long resumeWatchLastDispatchAt = 0;
+    // 低频重派模式：网页长时间没有确认（多半是被厂商冻结）时启用，
+    // 把重派间隔从 3 秒放宽到 15 秒，既不放弃自动恢复，也不至于频繁空转
+    private boolean resumeWatchSlowMode = false;
 
     // ===== 等待期间的保活（防止被厂商冻结） =====
     // 为什么光有上面的 Handler 轮询不够：vivo 等厂商会在应用退到后台且不再出声后的几秒到半分钟内，
@@ -158,8 +166,13 @@ public class MusicControlPlugin extends Plugin {
     private static final long BG_SUPERVISOR_INTERVAL_MS = 2000;
     // 连续多少个周期都没人出声才判定「确实被停掉了」：留出缓冲/切歌间隙的容错
     private static final int BG_SUPERVISOR_SILENT_TICKS = 3;
+    // 派发恢复指令的最短间隔：条件不满足时原实现每 2 秒就派发一次，
+    // 长时间无法恢复会形成 IPC 风暴（每次派发都会让网页发起一轮查询 + 焦点申请），
+    // 白白耗电还可能把焦点队列搅乱。10 秒足够快，也不至于刷屏。
+    private static final long BG_SUPERVISOR_DISPATCH_INTERVAL_MS = 10000;
     private boolean bgSupervisorRunning = false;
     private int bgSilentTicks = 0;
+    private long bgSupervisorLastDispatchAt = 0;
     private final Runnable bgSupervisorRunnable = this::bgSupervisorTick;
 
     // WebView 里的媒体起播时 Chromium 会以自己的客户端再申请一次焦点，把本插件的请求顶掉，
@@ -174,6 +187,11 @@ public class MusicControlPlugin extends Plugin {
     // 再让前端 play()，避免刚起播就被那个迟到的回调暂停（200 毫秒是留给解冻瞬间主线程繁忙的余量；
     // 实测那条回调在申请焦点后 30 毫秒左右被处理）
     private static final long FOCUS_RESOLVE_DELAY_MS = 200;
+    // 重新申请焦点的最小间隔：避免对方应用只是暂停却仍持焦时，我们每 3 秒就
+    // 放弃+重申请一次，焦点队列被反复搅动
+    private static final long FOCUS_REREQUEST_MIN_INTERVAL_MS = 2000;
+    // 上次「丢弃陈旧请求并重新申请」的时刻
+    private long lastFocusRerequestAt = 0;
 
     /** 每次申请焦点都生成一个绑定代次的监听器，旧请求的回调据此被识别并忽略 */
     private AudioManager.OnAudioFocusChangeListener createFocusListener(final int generation) {
@@ -208,7 +226,13 @@ public class MusicControlPlugin extends Plugin {
                     abandonAudioFocusLocked();
                 }
             } else {
-                if (!playbackActive) return;
+                // 【1.6.9 修复】获焦回调不再因为「当前没在播放」被整条丢弃。
+                // 原实现在 playbackActive=false 时直接 return，连 audioFocusGranted 都不更新。
+                // 而「暂停/等待期间系统把之前排队的焦点真正给回我们」正是这条路径：
+                // 回调被丢掉后 audioFocusGranted 永远停在 false，插件一直回答「延迟授予」，
+                // 网页就一直卡在 waiting，必须切回 App 才能恢复。
+                // 焦点状态是客观事实，与我们此刻想不想播无关，这里如实记录；
+                // 要不要派发给网页由下面的 dispatch 决定，网页侧对无续播意图的回调会自行忽略。
                 audioFocusGranted = true;
                 audioFocusDelayed = false;
             }
@@ -451,11 +475,29 @@ public class MusicControlPlugin extends Plugin {
             // 会把前一个监听器顶掉。WebView 恢复播放时 Chromium 也会自己申请焦点，
             // 这里若再申请一次就会把 Chromium 顶掉，系统随即把刚恢复播放的媒体元素
             // 又暂停——这正是"中断恢复后马上又暂停"的根源。
-            // 请求对象非空说明焦点仍在本会话手里，等系统回调（AUDIOFOCUS_GAIN）即可。
+            // 请求对象非空说明焦点仍在本会话手里（或上一条排队请求还没作废）。
             if (audioFocusRequest != null) {
+                // 【1.7.2 关键修复】请求卡在「延迟授予」时的死路。
+                //
+                // 系统把 requestAudioFocus 的结果分成「立即授予」和「延迟授予」：
+                // 延迟授予的请求会被排进系统队列，只有当前持焦者**主动放弃焦点**才会回调
+                // AUDIOFOCUS_GAIN。但现实中经常等不到——对方只是停下却没释放焦点；
+                // 或者系统只保留一条排队中的延迟请求，对方重新申请焦点就把我们这条顶掉了；
+                // 或者获焦回调到达时我们正处于非播放态而被整条丢弃。
+                // 一旦回调不来，插件就永远回答「延迟授予」，而网页侧每 3 秒的重试只是把
+                // 同一个陈旧状态再读一遍，等于什么都没做 —— 表现为「被打断后一两分钟内能恢复，
+                // 超过之后就再也恢复不了，必须切回 App」（切回 App 能恢复是因为 WebView 一到
+                // 前台 Chromium 就会自己重新申请焦点，跟这条链路无关）。
+                //
+                // 现在：只要系统里已经没有任何应用在出声（对方确实结束了），就丢弃这条陈旧的
+                // 排队请求并重新申请一次 —— 通道空闲时新请求会立刻拿到 GRANTED。
+                // 注意不能无条件重申请：对方还在出声时重申请等于抢声，通话中更不能碰。
+                refreshStaleFocusLocked();
                 result.put("granted", audioFocusGranted);
                 result.put("delayed", audioFocusDelayed);
-                call.resolve(result);
+                // 重新申请过焦点时同样要延迟回包：系统会给 Chromium 的旧条目补发
+                // 「永久失去焦点」，那个回调晚于 play() 到达会把刚起播的媒体又暂停掉。
+                resolveFocusResult(call, result);
                 return;
             }
             // 焦点仍由 Chromium 持有（上次起播交接后它一直保留条目）：不再重复申请，
@@ -471,55 +513,108 @@ public class MusicControlPlugin extends Plugin {
             // 走到这里说明请求对象已被放弃（永久丢失/用户暂停），重新申请是必要的：
             // 上次延迟获焦可能只是 WebView 自身焦点交接留下的旧状态；用户再次播放时重新请求，
             // 电话已结束就能立即获焦，真正仍在通话中时系统会继续返回 delayed。
-            if (audioManager == null) {
-                audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
-            }
-            // 新的一代请求：绑定新监听器，旧请求迟到的回调将无法再改变本请求状态。
-            focusGeneration++;
-            final AudioManager.OnAudioFocusChangeListener listener = createFocusListener(focusGeneration);
-            focusChangeListener = listener;
-            int status;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                        .setAudioAttributes(new AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                .build())
-                        .setWillPauseWhenDucked(true)
-                        .setAcceptsDelayedFocusGain(true)
-                        .setOnAudioFocusChangeListener(listener)
-                        .build();
-                status = audioManager.requestAudioFocus(audioFocusRequest);
-            } else {
-                // API 24/25 没有延迟获焦 API，使用兼容的旧式请求；audioFocusRequest
-                // 保持 null，因此每次播放都会走完整申请流程，同样由代次隔离旧回调。
-                status = audioManager.requestAudioFocus(listener,
-                        AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
-            }
-
-            audioFocusGranted = status == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
-            audioFocusDelayed = status == AudioManager.AUDIOFOCUS_REQUEST_DELAYED;
-            if (status == AudioManager.AUDIOFOCUS_REQUEST_FAILED) {
-                // 申请失败说明系统没有为本请求建立排队条目，必须置空对象：
-                // 否则非空对象会让后续播放一直走"跳过申请"分支，永远拿不到焦点。
-                // 置空后下次播放会重新走完整申请流程。
-                audioFocusRequest = null;
-                playbackActive = false;
-            }
+            requestAudioFocusLocked();
             result.put("granted", audioFocusGranted);
             result.put("delayed", audioFocusDelayed);
-            // 不是本进程的首次申请时延迟回包：让系统发给 Chromium 旧条目的「永久失去焦点」
-            // 先被主线程处理完，前端再 play()，否则那个迟到的回调会暂停刚起播的媒体
-            // （见 FOCUS_RESOLVE_DELAY_MS 注释）。延迟期间用户若已暂停/切歌，前端会用序号丢弃这个结果。
-            Log.i(TAG, "申请音频焦点 status=" + status + " granted=" + audioFocusGranted
-                    + " delayed=" + audioFocusDelayed + " 首次=" + !focusRequestedBefore);
-            if (focusRequestedBefore) {
-                mainHandler.postDelayed(() -> call.resolve(result), FOCUS_RESOLVE_DELAY_MS);
-            } else {
-                call.resolve(result);
-            }
-            focusRequestedBefore = true;
+            resolveFocusResult(call, result);
         }
+    }
+
+    /**
+     * 发起一次全新的音频焦点申请，并同步刷新 audioFocusGranted / audioFocusDelayed 状态。
+     * 调用前应已作废旧请求：同一应用里的第二次 requestAudioFocus 会把前一个监听器顶掉，
+     * 所以每次申请都绑定新的代次，旧请求迟到的回调无法再改变当前状态。
+     * @return 系统返回的状态码：AUDIOFOCUS_REQUEST_GRANTED / DELAYED / FAILED
+     */
+    private int requestAudioFocusLocked() {
+        if (audioManager == null) {
+            audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        }
+        // 新的一代请求：绑定新监听器，旧请求迟到的回调将无法再改变本请求状态。
+        focusGeneration++;
+        final AudioManager.OnAudioFocusChangeListener listener = createFocusListener(focusGeneration);
+        focusChangeListener = listener;
+        int status;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build())
+                    .setWillPauseWhenDucked(true)
+                    .setAcceptsDelayedFocusGain(true)
+                    .setOnAudioFocusChangeListener(listener)
+                    .build();
+            status = audioManager.requestAudioFocus(audioFocusRequest);
+        } else {
+            // API 24/25 没有延迟获焦 API，使用兼容的旧式请求；audioFocusRequest
+            // 保持 null，因此每次播放都会走完整申请流程，同样由代次隔离旧回调。
+            status = audioManager.requestAudioFocus(listener,
+                    AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+        }
+
+        audioFocusGranted = status == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        audioFocusDelayed = status == AudioManager.AUDIOFOCUS_REQUEST_DELAYED;
+        if (status == AudioManager.AUDIOFOCUS_REQUEST_FAILED) {
+            // 申请失败说明系统没有为本请求建立排队条目，必须置空对象：
+            // 否则非空对象会让后续播放一直走"跳过申请"分支，永远拿不到焦点。
+            // 置空后下次播放会重新走完整申请流程。
+            audioFocusRequest = null;
+            playbackActive = false;
+        }
+        Log.i(TAG, "申请音频焦点 status=" + status + " granted=" + audioFocusGranted
+                + " delayed=" + audioFocusDelayed + " 首次=" + !focusRequestedBefore);
+        return status;
+    }
+
+    /**
+     * 焦点保鲜：把卡在系统队列里、早已失效的「延迟授予」请求换掉。
+     *
+     * 为什么需要：延迟授予的请求被排进系统队列后，只有当前持焦者**主动放弃焦点**才会回调
+     * AUDIOFOCUS_GAIN。但现实中经常等不到——对方只是停下却没释放焦点；或者系统只保留一条
+     * 排队中的延迟请求，对方重新申请焦点就把我们这条顶掉；或者获焦回调到达时我们正处于
+     * 非播放态而被丢弃。一旦回调不来，插件就永远回答「延迟授予」，网页侧读一百次也是
+     * 同一个陈旧状态，表现为「被打断后就再也恢复不了，必须切回 App 手动播放」。
+     *
+     * 处理：确认系统里已经没有任何应用在出声（对方确实结束了）时，丢弃这条陈旧的排队请求
+     * 并重新申请一次 —— 通道空闲时新请求会立刻拿到 GRANTED。
+     * 不能无条件重申请：对方还在出声时重申请等于抢声，通话中更不能碰。
+     *
+     * @return true 表示确实重新申请过（调用方需重新读取 audioFocusGranted / audioFocusDelayed）
+     */
+    private boolean refreshStaleFocusLocked() {
+        // 没有排队中的请求：没什么可刷新（下次正常申请会走到完整流程）
+        if (audioFocusRequest == null) return false;
+        // 已经拿到焦点或请求已失败：状态有效，不能动
+        if (!audioFocusDelayed) return false;
+        // 对方还在出声：不能抢，也不能丢（丢掉就彻底拿不回来了）
+        if (isOtherAppPlayingNow()) return false;
+        long now = SystemClock.elapsedRealtime();
+        // 最小间隔：避免焦点队列被反复搅动（每次重申请都会让系统重新排一次队）
+        if (now - lastFocusRerequestAt < FOCUS_REREQUEST_MIN_INTERVAL_MS) return false;
+        lastFocusRerequestAt = now;
+        Log.i(TAG, "焦点请求卡在延迟授予、但对方已停止出声：丢弃陈旧请求重新申请");
+        // 先作废旧请求（abandon 内部会递增代次，旧回调全部失效），再发起新请求
+        abandonAudioFocusLocked();
+        requestAudioFocusLocked();
+        return true;
+    }
+
+    /**
+     * 把焦点申请结果回包给网页。
+     * 不是本进程的首次申请时延迟 200 毫秒：让系统发给 Chromium 旧条目的「永久失去焦点」
+     * 先被主线程处理完，前端再 play()，否则那个迟到的回调会暂停刚起播的媒体
+     * （见 FOCUS_RESOLVE_DELAY_MS 注释）。延迟期间用户若已暂停/切歌，前端会用序号丢弃这个结果。
+     * @param call   待回包的插件调用
+     * @param result 已填好 granted / delayed 的结果对象
+     */
+    private void resolveFocusResult(PluginCall call, JSObject result) {
+        if (focusRequestedBefore) {
+            mainHandler.postDelayed(() -> call.resolve(result), FOCUS_RESOLVE_DELAY_MS);
+        } else {
+            call.resolve(result);
+        }
+        focusRequestedBefore = true;
     }
 
     /**
@@ -635,6 +730,8 @@ public class MusicControlPlugin extends Plugin {
         // 「等待网页确认」状态一并作废：看门狗停了就不再等待确认
         resumeWatchConfirmUntil = 0;
         resumeWatchLastDispatchAt = 0;
+        // 退出低频重派模式：下一轮等待重新按 3 秒的节奏派发
+        resumeWatchSlowMode = false;
         mainHandler.removeCallbacks(resumeWatchRunnable);
         // 保活不能在这里无条件收掉：后台播放期间保活是「防冻结」的主力，
         // 是否继续由播放意图决定，重新走一次同步即可
@@ -663,12 +760,15 @@ public class MusicControlPlugin extends Plugin {
             if (!bgSupervisorRunning) {
                 bgSupervisorRunning = true;
                 bgSilentTicks = 0;
+                // 新一轮监督从零开始计时，节流窗口也随之重置
+                bgSupervisorLastDispatchAt = 0;
                 mainHandler.removeCallbacks(bgSupervisorRunnable);
                 mainHandler.postDelayed(bgSupervisorRunnable, BG_SUPERVISOR_INTERVAL_MS);
             }
         } else {
             bgSupervisorRunning = false;
             bgSilentTicks = 0;
+            bgSupervisorLastDispatchAt = 0;
             mainHandler.removeCallbacks(bgSupervisorRunnable);
         }
 
@@ -715,16 +815,25 @@ public class MusicControlPlugin extends Plugin {
             synchronized (this) { bgSilentTicks = 0; }
         } else {
             int ticks;
+            long now = SystemClock.elapsedRealtime();
             synchronized (this) {
                 ticks = ++bgSilentTicks;
                 if (ticks >= BG_SUPERVISOR_SILENT_TICKS) {
                     bgSilentTicks = 0;
-                    dispatch = true;
+                    // 派发节流：长时间无法恢复时不要每 2 秒就派发一次（IPC 风暴）
+                    if (now - bgSupervisorLastDispatchAt >= BG_SUPERVISOR_DISPATCH_INTERVAL_MS) {
+                        bgSupervisorLastDispatchAt = now;
+                        dispatch = true;
+                    }
                 }
             }
         }
         if (dispatch) {
             Log.i(TAG, "后台监督器：播放意图仍在但系统已无任何媒体出声，派发恢复指令");
+            // 【1.7.2】本应用的媒体已被系统停掉，Chromium 的焦点条目多半也被移除了，
+            // webViewHoldsFocus 是陈旧标志。清掉它，让网页恢复时走完整的焦点申请流程，
+            // 而不是「假装焦点还在」导致 play() 之后依然没有声音。
+            synchronized (this) { webViewHoldsFocus = false; }
             dispatchToWeb("mediaStopped");
         }
         mainHandler.postDelayed(bgSupervisorRunnable, BG_SUPERVISOR_INTERVAL_MS);
@@ -779,6 +888,7 @@ public class MusicControlPlugin extends Plugin {
         AudioTrack track = keepAliveTrack;
         keepAliveTrack = null;
         if (track == null) return;
+        Log.i(TAG, "保活音轨收掉");
         try {
             track.stop();
             track.release();
@@ -791,6 +901,7 @@ public class MusicControlPlugin extends Plugin {
     private void startKeepAliveTrackLocked() {
         if (keepAliveTrack == null) {
             keepAliveTrack = createSilentTrack();
+            Log.i(TAG, "保活音轨启动: " + (keepAliveTrack != null ? "成功" : "失败"));
         }
     }
 
@@ -822,6 +933,8 @@ public class MusicControlPlugin extends Plugin {
                 // 对方又开始出声：撤销「等待网页确认」，回到正常等待
                 resumeWatchConfirmUntil = 0;
                 resumeWatchLastDispatchAt = 0;
+                // 退出低频重派模式：对方重新出声说明这轮等待还在正常推进
+                resumeWatchSlowMode = false;
             }
             mainHandler.postDelayed(resumeWatchRunnable, RESUME_WATCH_INTERVAL_MS);
             return;
@@ -849,20 +962,37 @@ public class MusicControlPlugin extends Plugin {
                 resumeWatchConfirmUntil = now + RESUME_CONFIRM_TIMEOUT_MS;
                 resumeWatchLastDispatchAt = 0;
             }
-            if (now - resumeWatchLastDispatchAt >= RESUME_REDISPATCH_INTERVAL_MS) {
+            // 【1.7.2】派发前先刷新可能被系统丢弃的「延迟授予」请求：
+            // 系统队列里只保留一条排队请求，对方重新申请焦点就会把它顶掉，
+            // 此时 AUDIOFOCUS_GAIN 回调永远不来，网页只会反复读到同一个陈旧状态。
+            // 通道空闲时重新申请一次，网页随后 play() 就能立刻出声。
+            refreshStaleFocusLocked();
+            long interval = resumeWatchSlowMode
+                    ? RESUME_SLOW_REDISPATCH_INTERVAL_MS : RESUME_REDISPATCH_INTERVAL_MS;
+            if (now - resumeWatchLastDispatchAt >= interval) {
                 resumeWatchLastDispatchAt = now;
                 dispatch = true;
             }
             if (now > resumeWatchConfirmUntil) {
-                // 网页长时间没有确认（可能已被冻结/销毁）：放弃自动续播，
-                // 断点已由网页落盘，用户回到 App 手动播放即可
-                Log.i(TAG, "看门狗等待网页确认超时，放弃自动续播");
-                stopResumeWatchLocked();
-                return;
+                // 【1.7.2】网页长时间没有确认（多半是被厂商冻结）：不再停机。
+                // 原实现在这里 stopResumeWatchLocked()，看门狗就此永久停掉，
+                // 这一轮再没有第二次机会 —— 表现为「对方播放超过一两分钟后，
+                // 对方结束了却再也恢复不了，必须切回 App 手动播放」。
+                // 改为转入低频重派（15 秒一次）并延长确认窗口，
+                // 一直守到总时长上限（30 分钟），保证对方播多久后结束都能自动恢复。
+                Log.i(TAG, "看门狗等待网页确认超时，转入低频重派，继续等待自动恢复");
+                resumeWatchSlowMode = true;
+                resumeWatchConfirmUntil = now + RESUME_CONFIRM_TIMEOUT_MS;
             }
         }
         if (dispatch) {
             Log.i(TAG, "看门狗检测到对方静默，派发恢复指令（等待网页确认）");
+            // 【1.7.2】Chromium 的焦点条目在「被其他 app 打断」时已被系统移除，
+            // webViewHoldsFocus 此时是陈旧标志。若继续让它为真，插件会「假装有焦点」
+            // 而不真正申请，Chromium 又认为自己仍持焦、不肯重新申请，
+            // 结果就是系统里没有任何人真正拿到焦点，play() 之后依然没有声音。
+            // 这里清掉它，让网页下一次申请焦点时走完整流程（首次播放那样，已验证可靠）。
+            synchronized (this) { webViewHoldsFocus = false; }
             JSObject arg = new JSObject();
             arg.put("granted", true);
             arg.put("transient", true);
