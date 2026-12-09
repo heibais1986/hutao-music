@@ -23,6 +23,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.util.Log;
 
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -64,6 +65,19 @@ public class MediaPlaybackService extends Service {
 
     // 通知高亮色：与网页粉色主色一致
     private static final int ACCENT_COLOR = 0xFFEC4899;
+
+    // ---- 封面尺寸与跨进程传输限制 ----
+    // 通知与会话里的封面都要以 Bitmap 形式跨进程传给系统（app → system_server → SystemUI），
+    // Binder 单次事务上限约 1MB。封面原图并不小（网易云的 980×1400 就有 5MB 解码像素），
+    // 一旦超限，通知发不出、metadata 整包被丢，原子岛就只剩律动波形而没有歌名和图标。
+    // 通知栏封面尺寸上限（像素）：256 最坏约 262KB，给通知本身留足余量
+    private static final int NOTIF_ART_MAX_PX = 256;
+    // 会话封面尺寸上限（像素）：会话里同一张图要写进 DISPLAY_ICON / ART / ALBUM_ART 三个键，
+    // 192 单份约 100KB，三份共约 300KB，加上其它字段也远在 1MB 之内
+    private static final int SESSION_ART_MAX_PX = 192;
+
+    // 诊断日志标签：与 MusicControlPlugin 共用，真机抓日志用 `adb logcat -s HutaoMusic`
+    private static final String TAG = "HutaoMusic";
 
     // ---- vivo 原子通知 / 原子岛（OriginOS「superx」协议，文档 dev.vivo.com.cn doc/896）----
     // 协议要求：把 notification.superx.* 系列字段作为 Bundle extras 挂在「普通通知」上，
@@ -175,6 +189,13 @@ public class MediaPlaybackService extends Service {
     private final ExecutorService coverExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Bitmap coverBitmap;
+    // 会话专用的小封面：从 coverBitmap 再缩一次、单独存一份。
+    // 原因：MediaMetadata 里的 Bitmap 会随整个 Bundle 跨进程传输，
+    // 与通知共用大图容易超出 Binder 事务上限，导致整份 metadata 被系统丢掉
+    // （原子岛表现成只剩律动波形，歌名和封面图标都没有）。
+    private Bitmap coverSmallBitmap;
+    // 上次记过诊断日志的元数据签名（歌名|歌手|有无封面）：只在内容变化时打日志，避免刷屏
+    private String lastMetaLogKey = "";
     // 初值给空串而不是 null：loadCoverAsync 里会直接读它判断「当前是否已是无封面状态」，
     // 为 null 时切到无封面歌曲会空指针
     private String coverLoadedUrl = "";
@@ -244,6 +265,26 @@ public class MediaPlaybackService extends Service {
         });
         // setActive 后系统才会把本应用作为当前媒体会话展示控制 UI
         mediaSession.setActive(true);
+        // 声明本会话提供完整的播控能力（两位同时置上，flags=3）：
+        // 系统媒体 UI 据此判断「这是一个真正的播放器会话」，才会把它纳入统一媒体管理
+        // （锁屏/控制中心/原子随身听/耳机/车机/语音助手都能拿到播控按钮）。
+        // 正式音乐 App 的会话都是这个形态——喜马拉雅的会话实测就是 flags=3。
+        try {
+            mediaSession.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
+                    | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
+        } catch (Exception ignored) {
+            // 个别 ROM 对 setFlags 有限制：失败不影响播控
+        }
+        // 会话点击入口：系统媒体卡片/原子岛上的歌曲信息被点击时，用这个 PendingIntent 打开 App。
+        // 不设的话，部分系统 UI（车机、助手、手表）点歌曲信息没有反应。
+        try {
+            Intent openIntent = new Intent(this, MainActivity.class);
+            openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            mediaSession.setSessionActivity(PendingIntent.getActivity(this, 0, openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        } catch (Exception ignored) {
+            // 打开入口失败不影响播放与播控
+        }
         // 声明会话输出为「本地媒体播放」：OriginOS 等系统据此判断这是播放器，
         // 才会把 MediaStyle 通知渲染进锁屏播放控件/系统媒体面板（默认会话不带属性）
         try {
@@ -664,7 +705,19 @@ public class MediaPlaybackService extends Service {
         }
     }
 
-    /** 把 JS 推送的状态同步到媒体会话（决定锁屏/系统媒体面板的标题、封面与按钮可用性） */
+    /**
+     * 把 JS 推送的状态同步到媒体会话（决定锁屏/系统媒体面板/OriginOS 原子随身听的标题、封面与按钮可用性）。
+     *
+     * 【1.7.3 改动】按 AOSP MediaMetadata 的真实取值规则补齐字段（框架 MediaMetadata 没有
+     * setMediaDescription，MediaDescription 是 getDescription() 从 Bundle 自动推导的）：
+     * 1) 标题：getDescription() 优先用 DISPLAY_TITLE / DISPLAY_SUBTITLE / DISPLAY_DESCRIPTION；
+     *    没有 DISPLAY_TITLE 时才回退到 TITLE / ARTIST / ALBUM。两组都写，任何一种取值方式都拿得到。
+     * 2) 图标：getDescription() 按 DISPLAY_ICON → ART → ALBUM_ART 的顺序取第一张非空位图，
+     *    三个键都写，兼容只认其中一个的定制系统 UI（含 vivo 原子随身听）。
+     * 3) 封面尺寸：会话里同一张图要塞三个键，体积必须压到最小，否则整份 metadata
+     *    超出 Binder 事务上限被系统丢掉 —— 原子岛表现就是只剩律动波形，歌名和图标全都没有。
+     * 4) setMetadata 失败时退化为「无封面」再设一次，至少保住歌名。
+     */
     private void syncSessionState() {
         if (mediaSession == null) return;
 
@@ -672,28 +725,92 @@ public class MediaPlaybackService extends Service {
         // 之前恒为 -1 会让系统媒体面板/原子岛的进度环无法显示总时长
         long duration = sDurationMs > 0 ? sDurationMs : -1L;
 
-        MediaMetadata.Builder md = new MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, sTitle)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, sArtist)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, sAlbum)
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, duration);
-        if (coverBitmap != null) {
-            md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, coverBitmap);
+        // 标题/歌手/专辑统一给占位值：空串会让部分系统 UI 干脆不显示这一行文字
+        String title = sTitle.isEmpty() ? "胡桃音悦" : sTitle;
+        String artist = sArtist.isEmpty() ? "未知歌手" : sArtist;
+        String album = sAlbum.isEmpty() ? "胡桃音悦" : sAlbum;
+        // mediaId：部分系统 UI 拿它做缓存键，给稳定值，避免每次推状态都被当成新曲目
+        String mediaId = (title + "|" + artist).hashCode() + "";
+        // 封面地址：系统媒体 UI 若改用 *_URI 自己取图，走的是系统进程的明文流量策略，
+        // http 会被拦，因此统一换成 https（网易云等图床都支持 https）
+        String artUri = coverUriForSystem();
+
+        try {
+            MediaMetadata.Builder md = new MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+                    .putString(MediaMetadata.METADATA_KEY_ALBUM, album)
+                    .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, mediaId)
+                    .putLong(MediaMetadata.METADATA_KEY_DURATION, duration)
+                    // DISPLAY_*：系统媒体 UI 的展示字段（getDescription() 优先读这组）
+                    .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, title)
+                    .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, artist)
+                    .putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, album);
+            if (!artUri.isEmpty()) {
+                // *_URI：给愿意自己去取图的系统留一条高清通道
+                md.putString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI, artUri);
+                md.putString(MediaMetadata.METADATA_KEY_ART_URI, artUri);
+                md.putString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, artUri);
+            }
+            if (coverSmallBitmap != null) {
+                // 三个位图键都写：DISPLAY_ICON 优先级最高，其次 ART，最后 ALBUM_ART
+                md.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, coverSmallBitmap);
+                md.putBitmap(MediaMetadata.METADATA_KEY_ART, coverSmallBitmap);
+                md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, coverSmallBitmap);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                // Android 13+ 框架自带兜底：超限的位图会在 build() 时被系统缩到上限，
+                // 相当于给跨进程传输再加一道保险
+                md.setBitmapDimensionLimit(SESSION_ART_MAX_PX);
+            }
+            try {
+                mediaSession.setMetadata(md.build());
+                // 记一条诊断日志：真机 `adb logcat -s HutaoMusic` 可确认系统到底收到了什么
+                // （标题是什么、有没有封面、封面多大）。歌名/封面都变时才记，避免 15 秒一次刷屏。
+                String logKey = title + "|" + artist + "|" + (coverSmallBitmap != null);
+                if (!logKey.equals(lastMetaLogKey)) {
+                    lastMetaLogKey = logKey;
+                    Log.i(TAG, "媒体会话元数据已更新: 歌名=" + title + " 歌手=" + artist
+                            + (coverSmallBitmap != null
+                               ? " 封面=" + coverSmallBitmap.getWidth() + "x" + coverSmallBitmap.getHeight()
+                               : " 封面=无"));
+                }
+            } catch (Throwable t) {
+                // 整包 metadata 传不过去（多半是封面把 Binder 事务撑爆）：
+                // 去掉封面再设一次，至少让歌名能显示出来
+                Log.w(TAG, "setMetadata 带封面失败，改为无封面重试: " + t);
+                mediaSession.setMetadata(new MediaMetadata.Builder()
+                        .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                        .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+                        .putString(MediaMetadata.METADATA_KEY_ALBUM, album)
+                        .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, mediaId)
+                        .putLong(MediaMetadata.METADATA_KEY_DURATION, duration)
+                        .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, title)
+                        .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, artist)
+                        .putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, album)
+                        .build());
+            }
+        } catch (Throwable t) {
+            // 会话同步失败绝不能把服务带崩：崩了会连带杀掉前台服务，播放直接停
+            Log.e(TAG, "同步媒体会话元数据失败", t);
         }
-        mediaSession.setMetadata(md.build());
 
         // 结束与暂停是两种系统状态：前者速度必须为 0，且 ACTION_PLAY 可重新开始当前曲目
         int state = sPlaying ? PlaybackState.STATE_PLAYING
                 : (sEnded ? PlaybackState.STATE_STOPPED : PlaybackState.STATE_PAUSED);
-        mediaSession.setPlaybackState(new PlaybackState.Builder()
-                .setActions(PlaybackState.ACTION_PLAY
-                        | PlaybackState.ACTION_PAUSE
-                        | PlaybackState.ACTION_PLAY_PAUSE
-                        | PlaybackState.ACTION_SKIP_TO_NEXT
-                        | PlaybackState.ACTION_SKIP_TO_PREVIOUS
-                        | PlaybackState.ACTION_SEEK_TO)
-                .setState(state, sPositionMs, sPlaying ? 1.0f : 0.0f)
-                .build());
+        try {
+            mediaSession.setPlaybackState(new PlaybackState.Builder()
+                    .setActions(PlaybackState.ACTION_PLAY
+                            | PlaybackState.ACTION_PAUSE
+                            | PlaybackState.ACTION_PLAY_PAUSE
+                            | PlaybackState.ACTION_SKIP_TO_NEXT
+                            | PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                            | PlaybackState.ACTION_SEEK_TO)
+                    .setState(state, sPositionMs, sPlaying ? 1.0f : 0.0f)
+                    .build());
+        } catch (Throwable t) {
+            Log.e(TAG, "同步媒体会话播放状态失败", t);
+        }
     }
 
     /**
@@ -778,6 +895,8 @@ public class MediaPlaybackService extends Service {
             if (coverLoadedUrl.isEmpty() && coverBitmap == null) return;
             coverLoadedUrl = "";
             coverBitmap = null;
+            // 会话用的小图也要一起清：否则原子岛会残留上一首的封面图标
+            coverSmallBitmap = null;
             syncSessionState();
             notifyNow();
             // 【1.1.1】封面变化也要刷一次原子通知（卡片上的专辑图来自 largeIcon）。
@@ -787,31 +906,17 @@ public class MediaPlaybackService extends Service {
         }
         if (url.equals(coverLoadedUrl)) return;
         coverExecutor.execute(() -> {
-            Bitmap bmp = null;
-            HttpURLConnection conn = null;
-            try {
-                conn = (HttpURLConnection) new URL(url).openConnection();
-                conn.setConnectTimeout(5000);
-                conn.setReadTimeout(8000);
-                conn.setInstanceFollowRedirects(true);
-                // 与网页端 no-referrer 行为保持一致，避免部分封面 CDN 因 Referer 拒绝
-                conn.setRequestProperty("Referer", "");
-                conn.connect();
-                try (InputStream in = conn.getInputStream()) {
-                    Bitmap raw = BitmapFactory.decodeStream(in);
-                    bmp = raw == null ? null : scaleDown(raw);
-                }
-            } catch (Exception ignored) {
-                // 拉取失败：保持无封面显示，不影响播控
-            } finally {
-                if (conn != null) conn.disconnect();
-            }
+            Bitmap bmp = downloadCover(url);
             final Bitmap result = bmp;
             mainHandler.post(() -> {
                 // 只有地址仍是请求时那一个才应用结果：切歌很快时，旧请求的回包不能盖掉新歌封面
                 if (!url.equals(sCover)) return;
                 coverLoadedUrl = url;
                 coverBitmap = result; // 失败置 null，切歌时不残留上一首封面
+                // 会话用的小图：从通知用的封面再缩一次、单独存一份。
+                // 原因见 SESSION_ART_MAX_PX 注释：大图放进 MediaMetadata 容易撑爆 Binder 事务上限，
+                // 整份 metadata 被丢掉时原子岛就只剩律动波形，没有歌名也没有图标。
+                coverSmallBitmap = result == null ? null : scaleForSession(result);
                 syncSessionState();
                 notifyNow();
                 // 【1.1.1】封面下载完成后再刷一次原子通知，让卡片/岛显示正确的专辑图；
@@ -821,9 +926,66 @@ public class MediaPlaybackService extends Service {
         });
     }
 
-    /** 封面缩到 512px 以内：通知 largeIcon 用不到更大尺寸，省内存也避开 OEM 限制 */
+    /**
+     * 下载封面图，返回缩放到通知尺寸上限以内的位图；失败返回 null。
+     *
+     * 单独抽出来的原因：要能打诊断日志（真机 `adb logcat -s HutaoMusic` 可确认封面到底下没下到），
+     * 并对有防盗链的图床做一次带 Referer 的重试。
+     *
+     * @param url 封面绝对地址（http/https）
+     */
+    private Bitmap downloadCover(String url) {
+        // 第一次不带 Referer：与网页端 no-referrer 行为一致（发空 Referer 头并不等价于不发）
+        Bitmap raw = fetchImage(url, null);
+        if (raw == null) {
+            // 有些图床有防盗链：带上本站 Referer 再试一次
+            raw = fetchImage(url, "https://music.docman.qzz.io/");
+        }
+        if (raw == null) {
+            Log.w(TAG, "封面下载失败: " + url);
+            return null;
+        }
+        Bitmap scaled = scaleDown(raw);
+        Log.i(TAG, "封面下载成功: " + url + " -> " + scaled.getWidth() + "x" + scaled.getHeight());
+        return scaled;
+    }
+
+    /**
+     * 真正发起图片请求并解码。
+     *
+     * @param url     图片地址
+     * @param referer Referer 头内容；传 null 表示不发这个头
+     * @return 解码后的原图，失败返回 null
+     */
+    private Bitmap fetchImage(String url, String referer) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(8000);
+            conn.setInstanceFollowRedirects(true);
+            if (referer != null) conn.setRequestProperty("Referer", referer);
+            int code = conn.getResponseCode();
+            if (code / 100 != 2) {
+                Log.w(TAG, "封面 HTTP " + code + ": " + url);
+                return null;
+            }
+            try (InputStream in = conn.getInputStream()) {
+                Bitmap raw = BitmapFactory.decodeStream(in);
+                if (raw == null) Log.w(TAG, "封面解码失败: " + url);
+                return raw;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "封面请求异常: " + url + " -> " + e);
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /** 封面缩到通知尺寸上限以内：通知 largeIcon 用不到更大尺寸，省内存也避开 Binder 事务上限 */
     private Bitmap scaleDown(Bitmap src) {
-        int max = 512;
+        int max = NOTIF_ART_MAX_PX;
         int w = src.getWidth();
         int h = src.getHeight();
         if (w <= 0 || h <= 0 || (w <= max && h <= max)) {
@@ -834,6 +996,43 @@ public class MediaPlaybackService extends Service {
                 Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio)), true);
         if (out != src) src.recycle();
         return out;
+    }
+
+    /**
+     * 供系统媒体 UI 自行取图的封面地址：把 http 升级成 https。
+     *
+     * 原因：系统若按 ART_URI / DISPLAY_ICON_URI 自己去拉图，走的是系统进程的明文流量策略，
+     * http:// 会被直接拦掉，图标就取不到；换成 https 后各图床都能正常访问。
+     *
+     * @return https 形式的封面地址；没有封面时返回空串
+     */
+    private String coverUriForSystem() {
+        String url = sCover == null ? "" : sCover;
+        if (url.startsWith("http://")) return "https://" + url.substring("http://".length());
+        return url;
+    }
+
+    /**
+     * 生成会话专用的小封面（最长边 ≤ SESSION_ART_MAX_PX）。
+     * 同一张图要塞进 MediaMetadata 的三个键（DISPLAY_ICON / ART / ALBUM_ART），
+     * 必须压到足够小，否则整包 metadata 超出 Binder 事务上限会被系统丢掉。
+     * 源图不会被回收（调用方还持有它）。
+     *
+     * @param src 通知用的大封面
+     * @return 会话用的小封面；源图非法时返回 null
+     */
+    private Bitmap scaleForSession(Bitmap src) {
+        int max = SESSION_ART_MAX_PX;
+        int w = src.getWidth();
+        int h = src.getHeight();
+        if (w <= 0 || h <= 0) return null;
+        if (w <= max && h <= max) {
+            // 本来就够小，直接复用同一对象（coverBitmap 不会被回收，复用是安全的）
+            return src;
+        }
+        float ratio = (float) max / Math.max(w, h);
+        return Bitmap.createScaledBitmap(src,
+                Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio)), true);
     }
 
     @Override

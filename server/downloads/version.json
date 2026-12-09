@@ -1,6 +1,6 @@
 {
-  "version": "1.7.2",
-  "apkFile": "胡桃音悦-1.7.2.apk",
+  "version": "1.7.3",
+  "apkFile": "胡桃音悦-1.7.3.apk",
   "apkFileFixed": "胡桃音悦.apk",
-  "notes": "修复后台播放被其他 app 打断超过一两分钟后无法自动恢复、必须切回 App 才能继续播放的问题：焦点被系统丢弃后会自动重新申请，原生看门狗不再中途永久停机。"
+  "notes": "修复 vivo 原子岛（原子随身听）只显示律动波形、没有封面图标和歌名的问题：会话封面改用小图并同时写入 ART / ALBUM_ART / MediaDescription 三个通道，标题补齐 DISPLAY_TITLE，元数据发送失败时自动降级重试。"
 }
