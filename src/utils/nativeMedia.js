@@ -71,6 +71,10 @@ export function superxEnabled() {
  * @param {boolean} s.ended   是否自然播完（与主动暂停区分，供系统媒体会话使用）
  * @param {boolean} s.interrupted 是否被系统打断、正在等待自动续播（1.6.8 新增）。
  *   原生据此判断「用户还想听歌」：后台时保持出声以防被国产 ROM 冻结进程。
+ * @param {boolean} s.audible 媒体元素此刻是否真的在出声（1.7.5 新增）。
+ *   与 playing（界面播放标志）分开：后台久置时 WebView 渲染进程可能被冻结，
+ *   界面标志是「播放中」但实际没有声音。原生侧据此判断「点了播放到底有没有响」，
+ *   必要时把 App 拉回前台唤醒渲染进程（否则通知栏播放键永远带不起声音）。
  * @param {number} s.position 当前进度（秒）
  * @param {number} s.duration 总时长（秒，可缺省；metadata 未就绪时为 NaN/Infinity，原生按未知处理）
  */
@@ -86,6 +90,8 @@ export function nativeUpdateState(s) {
   const ended = !!s.ended && !playing
   // 被打断且当前没在出声时才算「等待续播」；正在出声时以 playing 为准
   const interrupted = !!s.interrupted && !playing
+  // 真实出声状态：没有这个字段时按 playing 兜底（与老版网页行为一致）
+  const audible = s.audible === undefined ? playing : !!s.audible
   const title = s.title || ''
   const artist = s.artist || ''
   const album = s.album || ''
@@ -96,7 +102,8 @@ export function nativeUpdateState(s) {
   // 签名不含进度：播放中进度每秒变化，纳入会导致通知每秒重建
   // 结束态也纳入签名：必须突破进度节流，立即把状态栏图标和系统媒体会话切到停止态
   // interrupted 同样纳入签名：被打断/恢复的切换必须立刻让原生知道，否则保活会停错时机
-  const signature = `${title}|${artist}|${album}|${cover}|${playing}|${ended}|${interrupted}|${duration}|${superx}`
+  // audible 同样纳入签名：真的出声/哑掉的变化要立刻让原生知道（它决定要不要唤醒渲染进程）
+  const signature = `${title}|${artist}|${album}|${cover}|${playing}|${ended}|${interrupted}|${audible}|${duration}|${superx}`
   const now = Date.now()
   const keyChanged = signature !== lastSignature
   // 节流：内容未变时最多每 15 秒同步一次进度（用于锁屏/系统面板的时间位置），内容变了立刻推
@@ -112,6 +119,7 @@ export function nativeUpdateState(s) {
     playing,
     ended,
     interrupted,
+    audible,
     position: Number(s.position) || 0,
     duration,
     superxEnabled: superx

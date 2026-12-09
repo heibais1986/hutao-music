@@ -7,6 +7,7 @@ android {
         applicationId "com.hutao.music"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
+        // 1.7.5：修复 App 长时间在后台后再按通知栏播放键仍然没反应的问题（网页侧 JS 定时器被冻结导致等不到原生回包；改为不依赖回包的出声路径 + 原生侧播放确认看门狗）
         // 1.7.4：修复后台暂停后通知栏/任务栏按播放键不会继续播放、必须切回 App 的问题（保活音轨覆盖暂停态，避免被国产 ROM 冻结进程）
         // 1.7.2：修复后台播放被其他 app 打断超过一两分钟后无法自动恢复、必须切回 App 的问题
         // 1.7.1：播放栏改版为网易云风格（手机迷你条 + 全屏播放台，黑胶唱片封面、圆环播放键）
@@ -21,8 +22,8 @@ android {
         // 1.6.2：播放时预缓存下一首歌，切歌直接播放无需缓冲
         // 1.6.1：修复注册接口线上 500；修复暂停后通知栏点播放「响一下就停」
         // 1.6.0：注册登录 + 云端收藏同步 + 收藏歌曲服务器音频副本（源链接失效也能播放/下载）
-        versionCode 44
-        versionName "1.7.4"
+        versionCode 45
+        versionName "1.7.5"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

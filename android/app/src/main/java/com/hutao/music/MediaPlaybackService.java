@@ -163,6 +163,9 @@ public class MediaPlaybackService extends Service {
     //      否则国产 ROM 会在 App 静默后冻结进程，WebView 还没派发 pause 事件就被冻住，
     //      续播链路根本没机会建立（这正是「打断后没法恢复」在国产 ROM 上的成因）。
     private static volatile boolean sInterrupted = false;
+    // 网页侧媒体元素此刻是否真的在出声（1.7.5 新增）：
+    // 与 sPlaying 分开——后台久置时渲染进程被冻结，界面标志是「播放中」但实际没有声音。
+    private static volatile boolean sAudible = false;
     private static volatile long sPositionMs = 0;
     // 歌曲总时长（毫秒）：JS 传来，<=0 表示网页还没拿到 metadata。
     // 之前固定写 -1，系统媒体面板/原子岛进度环无法显示总时长，这里改为真实值。
@@ -827,12 +830,15 @@ public class MediaPlaybackService extends Service {
      * durationMs / superxEnabled 为 1.1.0 新增参数：
      * 前者是歌曲总时长（毫秒，<=0 表示网页还没拿到 metadata），后者是原子岛开关。
      * ended 为 1.2.1 新增参数：自然播完时传 true，用于区分系统 STOPPED 与用户 PAUSED。
+     * audible 为 1.7.5 新增参数：网页侧媒体元素「此刻是否真的在出声」。
+     * 与 playing（界面播放标志）分开：后台久置时 WebView 渲染进程可能被冻结，
+     * 界面显示播放中但实际没有声音，原生靠它判断要不要唤醒渲染进程。
      * 前端保持向后兼容：老参数含义不变，新参数缺省时取保守默认值。
      */
     public static void pushState(Context ctx, String title, String artist, String album,
                                  String cover, boolean playing, long positionMs,
                                  long durationMs, boolean superxEnabled, boolean ended,
-                                 boolean interrupted) {
+                                 boolean interrupted, boolean audible) {
         sTitle = title == null ? "" : title;
         sArtist = artist == null ? "" : artist;
         sAlbum = album == null ? "" : album;
@@ -841,6 +847,9 @@ public class MediaPlaybackService extends Service {
         sEnded = ended && !playing;
         // 被打断且当前没在出声才算「等待续播」；正在出声时以 sPlaying 为准
         sInterrupted = interrupted && !playing;
+        // 真实出声状态：网页自报的值原样记录（不与 playing 取或——
+        // 渲染进程被冻结时网页会自报「在播」而实际没有声音，取或会把这个假信号当真）
+        sAudible = audible;
         sPositionMs = positionMs;
         sDurationMs = durationMs;
         sSuperxEnabled = superxEnabled;
@@ -869,6 +878,28 @@ public class MediaPlaybackService extends Service {
      */
     public static boolean isPlaybackIntended() {
         return sPlaying || sInterrupted;
+    }
+
+    /**
+     * 网页最近一次上报的「是否正在出声」。
+     *
+     * 用途：原生侧确认「用户点了播放但网页还没出声」时用它判断要不要继续重发指令
+     * （见 MusicControlPlugin 的播放确认看门狗）。这里只反映网页的确认状态，
+     * 不做推断，避免把「网页还没来得及上报」误判成「已经出声」。
+     */
+    public static boolean isPlayingState() {
+        return sPlaying;
+    }
+
+    /**
+     * 网页最近一次上报的「媒体元素是否真的在出声」。
+     *
+     * 用途：原生侧确认「用户点了播放但没听到声音」时用它判断要不要唤醒渲染进程
+     * （见 MusicControlPlugin 的播放确认看门狗）。sPlaying 只反映界面标志，
+     * 渲染进程被冻结时它是「播放中」而实际没有声音，不能用来判断是否真的响了。
+     */
+    public static boolean isAudibleState() {
+        return sAudible;
     }
 
     /**
@@ -1073,6 +1104,7 @@ public class MediaPlaybackService extends Service {
         sAlbum = "";
         sPlaying = false;
         sInterrupted = false;
+        sAudible = false;
         sEnded = false;
         MusicControlPlugin.onPlaybackIntentChanged();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();

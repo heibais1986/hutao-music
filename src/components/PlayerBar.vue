@@ -777,33 +777,66 @@ function handlePlayPauseCommand(cmd) {
   explicitPlayRetried = false
   if (!store.isPlaying) {
     store.togglePlay()
-  } else {
-    // Pinia 认为在播但媒体已停（系统焦点交接导致）：重新发起，不翻转状态
-    const seq = loadSeq
-    playAudio().then(status => {
-      if (seq !== loadSeq) return
-      // 【1.7.4】尝试被作废（stale：期间又来了一次焦点变化）且媒体仍未出声时补一次，
-      // 保证「按一次播放键」最终真的把声音放出来，而不是静默失败。
-      if (status === 'stale' && store.isPlaying && !isMediaPlaying()) {
-        setTimeout(() => {
-          if (seq === loadSeq && store.isPlaying && !isMediaPlaying()) {
-            playAudio().then(s2 => {
-              if (seq === loadSeq && s2 === 'failed' && store.currentSong) {
-                store.isPlaying = false
-                loadSong(store.currentSong, { resumeTime: store.currentTime, autoplay: true, forceRefresh: true })
-              }
-            })
-          }
-        }, 400)
-        return
-      }
-      if (status === 'failed' && store.currentSong) {
-        store.isPlaying = false
-        loadSong(store.currentSong, { resumeTime: store.currentTime, autoplay: true, forceRefresh: true })
-      }
-    })
   }
+  // 【1.7.4 关键修复】显式播放必须有一条「不依赖原生回包」的出声路径。
+  // 原因：App 长时间待在后台时，Android WebView 里的 JS 定时器会被 Chromium 冻结
+  // （原生 eval 进来的任务照常执行，但 setTimeout/setInterval 不再触发），
+  // 原生插件的调用回包同样要靠这套调度才能送达。此时 playAudio() 会永远卡在
+  // `await nativeSetPlaybackActive(true)` 上——既等不到回包，也等不到 settleWith
+  // 里那个基于定时器的超时兜底，媒体元素一次 play() 都没被调用。
+  // 症状正是「通知栏按播放没反应，必须切回 App 才继续播」。
+  // 这里直接让媒体元素起播；原生焦点申请并行发起，只用于原生侧的状态簿记与保活。
+  const seq = loadSeq
+  playAudioDirectly().then(status => {
+    if (seq !== loadSeq) return
+    if (status === 'playing') {
+      pushNativeState()
+      return
+    }
+    if (status === 'failed' && store.currentSong) {
+      store.isPlaying = false
+      loadSong(store.currentSong, { resumeTime: store.currentTime, autoplay: true, forceRefresh: true })
+    }
+  })
   pushNativeState()
+}
+
+/**
+ * 显式播放的兜底发声入口：不等待原生音频焦点的回包，直接让媒体元素起播。
+ *
+ * 为什么需要这条「不依赖原生回包」的路径：
+ * App 长时间待在后台时，Android WebView 里的 JS 定时器会被 Chromium 冻结
+ * （原生 eval 进来的任务照常执行，但 setTimeout/setInterval 不再触发），
+ * 原生插件的调用回包也要靠同一套调度才能送达。此时 playAudio() 会永远卡在
+ * `await nativeSetPlaybackActive(true)` 上——既等不到回包，也等不到 settleWith
+ * 里那个基于定时器的超时兜底，媒体元素一次 play() 都没被调用。
+ * 症状就是「通知栏按播放没反应，必须切回 App 才继续播」。
+ *
+ * 安全性：真正的守门人仍是系统——媒体元素起播时 Chromium 自己会向系统申请音频焦点；
+ * 若此刻有来电/其他应用占着焦点，系统会挡住（而不是夺走）焦点，声音出不来，
+ * 随后照常派发 pause 事件，仍走既有的中断续播链路，不会抢别人的声音。
+ *
+ * @returns playing | failed | cancelled | interrupted
+ */
+async function playAudioDirectly() {
+  if (!audio) return 'failed'
+  const seq = loadSeq
+  // 原生焦点申请并行发起：只用于让原生侧知道「用户要播」并维护保活与焦点簿记，
+  // 这里不等待结果——等待正是后台久置时卡死的根源。
+  try {
+    nativeSetPlaybackActive(true)
+  } catch {
+    // 原生调用同步抛错（如插件方法缺失）不影响网页侧起播
+  }
+  // 等待期间用户可能已暂停或切歌，不能再把旧请求恢复出声
+  if (seq !== loadSeq || (!store.isPlaying && !resumeAfterInterruption)) return 'cancelled'
+  try {
+    await audio.play()
+    return 'playing'
+  } catch (e) {
+    // AbortError：play() 被随后的 pause()/load() 打断，不是地址问题
+    return e && e.name === 'AbortError' ? 'interrupted' : 'failed'
+  }
 }
 
 // 所有发声入口统一先申请原生焦点；延迟获焦时只等待回调，绝不反复 play 抢占其他应用。
@@ -1372,6 +1405,10 @@ function pushNativeState() {
     // 被系统打断、正等着自动续播：原生据此判断「用户还想听歌」，
     // 后台时保持出声防止被国产 ROM 冻结进程（冻结会抢在 pause 事件之前，网页就收不到中断信号了）
     interrupted: resumeAfterInterruption,
+    // 【1.7.5 新增】真实出声状态：与「界面播放标志」分开报。
+    // 后台久置时 WebView 渲染进程可能被冻结，界面显示「播放中」但实际一点声音都没有；
+    // 原生侧靠这个字段判断「用户点了播放到底有没有响」，没响就把 App 拉回前台唤醒渲染进程。
+    audible: isMediaPlaying(),
     // 元数据未就绪时 audio.currentTime 还是 0，用已恢复的 store.currentTime 兜底，
     // 避免通知栏/锁屏在后台恢复瞬间把进度显示成 0。
     position: audio && audio.readyState > 0 ? audio.currentTime : store.currentTime,
@@ -1427,14 +1464,31 @@ function handleNativeMediaStopped() {
   console.log('[hutao] 收到原生「媒体已停止」通知，强制恢复播放')
   const claimsPlaying = !!(audio.src && !audio.paused && !audio.ended && !audio.error)
   if (claimsPlaying) {
-    // 先立起续播意图：随之而来的 pause 事件才会被当成「中断」而不是「用户主动暂停」
+    // Chromium 只挂起输出、没把元素置为 paused 时，play() 对「在播」的元素是空操作，
+    // 必须先暂停再播。这里同步重播、不用 setTimeout 延后——后台久置时网页定时器
+    // 被冻结，延后的重播永远排不上队，刚恢复的声音会被自己掐断，
+    // 表现为「按播放键响一下就没声」。
     resumeAfterInterruption = true
     pauseAudioInternally()
-    // 等 pause 事件派发完再重新起播（pauseAudioInternally 的抵消标记可能在事件之前复位）
-    setTimeout(() => {
-      if (!resumeAfterInterruption) return
-      resumeInterruptedAudio(true)
-    }, 150)
+    const seq = loadSeq
+    playAudioDirectly().then(status => {
+      if (seq !== loadSeq) return
+      if (status === 'playing') {
+        resumeAfterInterruption = false
+        pushNativeState()
+      }
+    })
+    return
+  }
+  // 媒体确实已暂停，但网页侧明确想播：直接重新起播。
+  // 不能走门控续播——它要先等原生回答「别人是否在出声」，而后台久置时那个回包
+  // 与它的超时兜底都指望不上，等下去只会一直不出声。
+  if (store.isPlaying) {
+    resumeAfterInterruption = false
+    const seq = loadSeq
+    playAudioDirectly().then(status => {
+      if (seq === loadSeq && status === 'playing') pushNativeState()
+    })
     return
   }
   // 正常路径：媒体确实已暂停，建立续播意图并走门控续播

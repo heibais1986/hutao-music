@@ -159,6 +159,11 @@ public class MusicControlPlugin extends Plugin {
     private boolean keepAliveRetryScheduled = false;
     private int keepAliveRetryCount = 0;
     private final Runnable keepAliveRetryRunnable = this::keepAliveRetryTick;
+    // 播放确认看门狗的状态：网页确认已出声或用户暂停后即失效
+    private boolean playConfirmScheduled = false;
+    private int playConfirmCount = 0;
+    // 本轮播放请求之后网页是否确认过「在播」：用于区分「用户主动暂停」与「命令刚落地」
+    private boolean playConfirmSawPlaying = false;
     // WebView 所在页面是否可见：前台不存在被冻结的问题，只在后台才需要保活
     private boolean webViewForeground = true;
 
@@ -625,6 +630,26 @@ public class MusicControlPlugin extends Plugin {
     }
 
     /**
+     * 系统当前是否真的有音乐在出声。
+     *
+     * 为什么不用网页上报的「在播」标志来判断「点了播放到底响没响」：
+     * WebView 渲染进程在后台被冻结时，媒体元素会停留在「未暂停」的状态
+     * （界面上显示播放中），实际却一点声音都没有——网页自报的状态完全不可信。
+     * 系统的 isMusicActive() 才是真实出声状态（按 PLAYER_STATE_STARTED 判定，
+     * 暂停中的播放器不算）。
+     */
+    private boolean isMusicAudibleNow() {
+        ensureAudioManager();
+        if (audioManager == null) return false;
+        try {
+            return audioManager.isMusicActive();
+        } catch (Exception e) {
+            // 查询失败时当作「没出声」，让看门狗继续确认（宁可多唤醒一次也别让用户以为没反应）
+            return false;
+        }
+    }
+
+    /**
      * 当前是否有「别的应用」正在出声。
      *
      * 判据（只能用公开 SDK 里的 API）：
@@ -808,16 +833,120 @@ public class MusicControlPlugin extends Plugin {
      * 为什么需要：进程被 ROM 冻结后，播放命令要等到解冻才会送达网页；
      * 解冻瞬间如果不重新保活，App 很可能再次被冻结，播放刚起就被冻回去。
      * 这里在收到播放意图时先把保活拉起来，保证播放过程不会再被冻住。
+     *
+     * 【1.7.5 新增】同时启动「播放确认看门狗」：网页在后台久置时可能收不到命令，
+     * 或收到了也起不了播（网页里的 JS 定时器被 Chromium 冻结，原生回包送不到），
+     * 原生侧必须周期性重发播放指令，直到网页上报「正在出声」为止。
      */
     public static void onUserPlayRequested() {
         MusicControlPlugin p = instance;
         if (p == null) return;
         p.mainHandler.post(() -> {
             synchronized (p) {
-                if (p.webViewForeground) return;
-                if (!p.startKeepAliveTrackLocked()) p.scheduleKeepAliveRetryLocked();
+                if (!p.webViewForeground) {
+                    if (!p.startKeepAliveTrackLocked()) p.scheduleKeepAliveRetryLocked();
+                }
+                // 只有「当前确实没在播」才需要确认看门狗：
+                // 原生侧认为在播时用户按的是暂停，重发播放指令会把刚停下的歌又放出来。
+                if (!MediaPlaybackService.isPlayingState()) {
+                    p.playConfirmCount = 0;
+                    p.playConfirmSawPlaying = false;
+                    p.schedulePlayConfirmLocked();
+                }
             }
         });
+    }
+
+    // ---- 播放确认看门狗 ----
+    //
+    // 背景：Android WebView 在后台停留久了会冻结网页里的 JS 定时器
+    // （原生 eval 进来的任务照常执行，但 setTimeout/setInterval 不再触发），
+    // 原生插件的调用回包也送不到网页。此时网页侧的播放流程会永远卡在
+    // 「等原生回包」上，媒体元素一次 play() 都没被调用——
+    // 症状就是「通知栏按播放没反应，必须切回 App 才继续播」。
+    //
+    // 做法：原生侧每 1.5 秒重发一次「播放」指令，直到网页确认已经出声。
+    // 网页侧对「播放」是幂等的（已在播时只刷新通知状态），
+    // 所以重复派发是安全的；网页一旦恢复响应就会立刻出声。
+    private static final long PLAY_CONFIRM_INTERVAL_MS = 1500L;
+    private static final int PLAY_CONFIRM_MAX_RETRY = 12;
+    // 连续几次都没有声音后判定「渲染进程被冻住了」，把 App 拉回前台唤醒它
+    private static final int PLAY_WAKE_AFTER_RETRY = 3;
+
+    /** 播放确认看门狗的运行体：在主线程上周期性检查网页是否已出声 */
+    private final Runnable playConfirmRunnable = new Runnable() {
+        @Override
+        public void run() {
+            MusicControlPlugin p = instance;
+            if (p == null) return;
+            boolean wake = false;
+            int count;
+            synchronized (p) {
+                p.playConfirmScheduled = false;
+                // 系统确认真的有音乐在出声：使命完成。
+                // 用系统的真实出声状态，而不是网页自报的「在播」标志——
+                // 渲染进程被冻结时网页会自报「在播」而实际一点声音都没有。
+                if (p.isMusicAudibleNow()) {
+                    p.playConfirmCount = 0;
+                    return;
+                }
+                if (p.playConfirmCount >= PLAY_CONFIRM_MAX_RETRY) {
+                    p.playConfirmCount = 0;
+                    return;
+                }
+                p.playConfirmCount++;
+                count = p.playConfirmCount;
+                // 连着几次都没有声音：多半是 WebView 渲染进程在后台被冻结了
+                if (count >= PLAY_WAKE_AFTER_RETRY) wake = true;
+                p.schedulePlayConfirmLocked();
+            }
+            Log.i(TAG, "播放确认：网页还没出声，重发播放指令（第 " + count + " 次）");
+            // 重发「播放」而不是「播放/暂停」：用户按的是播放，不能把正在播的歌停掉
+            dispatchToWeb("play");
+            if (wake) wakeUpAppForPlayback();
+        }
+    };
+
+    /**
+     * 拉起 App 界面，把被冻结的 WebView 渲染进程唤醒。
+     *
+     * 背景：App 长时间待在后台时，WebView 的渲染进程会被 Chromium 冻结——
+     * 网页里的定时器停摆、原生插件回包送不进来、媒体元素也起不来声音
+     * （实测真机：这时把 App 切回前台，音乐立刻就响了）。
+     * 于是通知栏的播放键命令虽然送得进网页，却发不出任何声音，
+     * 表现为「按播放键没反应，必须切回 App 才能继续播」。
+     *
+     * 这里在确认「点了播放一直没响」之后，自动把 App 拉回前台，
+     * 等于替用户把「切到 App」那一步做了：界面弹出来、音乐同时续上。
+     */
+    private static void wakeUpAppForPlayback() {
+        try {
+            MusicControlPlugin p = instance;
+            if (p == null) return;
+            Context ctx = p.getContext();
+            if (ctx == null) return;
+            Intent intent = new Intent(ctx, MainActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            ctx.startActivity(intent);
+            Log.i(TAG, "播放一直没响：把 App 拉回前台，唤醒被冻结的渲染进程");
+        } catch (Exception e) {
+            Log.w(TAG, "拉回前台失败：" + e.getMessage());
+        }
+    }
+
+    /** 安排下一次播放确认检查；调用方需已持有 this 锁 */
+    private void schedulePlayConfirmLocked() {
+        if (playConfirmScheduled) return;
+        playConfirmScheduled = true;
+        mainHandler.postDelayed(playConfirmRunnable, PLAY_CONFIRM_INTERVAL_MS);
+    }
+
+    /** 停止播放确认看门狗（用户已暂停/切歌，或网页已确认出声） */
+    private void stopPlayConfirmLocked() {
+        playConfirmCount = 0;
+        playConfirmScheduled = false;
+        playConfirmSawPlaying = false;
+        mainHandler.removeCallbacks(playConfirmRunnable);
     }
 
     // 彻底停掉后台相关的一切（插件销毁时调用）；调用方需已持有 this 锁
@@ -1130,11 +1259,28 @@ public class MusicControlPlugin extends Plugin {
     @PluginMethod
     public void updateState(PluginCall call) {
         try {
+            boolean playing = bool(call, "playing");
+            boolean interrupted = bool(call, "interrupted");
+            // 1.7.5 新增：网页侧媒体元素是否真的在出声（老版网页不传时按 playing 兜底）
+            Boolean audible = call.getBoolean("audible", null);
             MediaPlaybackService.pushState(getContext(),
                     str(call, "title"), str(call, "artist"), str(call, "album"),
-                    str(call, "cover"), bool(call, "playing"), secondsToMs(call),
+                    str(call, "cover"), playing, secondsToMs(call),
                     secondsOf(call, "duration"), boolDefaultTrue(call, "superxEnabled"),
-                    bool(call, "ended"), bool(call, "interrupted"));
+                    bool(call, "ended"), interrupted, audible == null ? playing : audible.booleanValue());
+            // 【1.7.5 新增】网页上报「不在播、也不在等续播」：只有在本轮播放请求之后
+            // 网页曾经确认过「在播」，才说明用户随后主动按了暂停（这时要停掉看门狗，
+    // 否则它会把刚停下的歌又放出来）。播放请求刚发出时网页还报着「不在播」，
+            // 那只是命令落地前的中间状态，不能据此判定用户按了暂停。
+            if (playing) {
+                synchronized (this) { playConfirmSawPlaying = true; }
+            } else if (!interrupted) {
+                boolean sawPlaying;
+                synchronized (this) { sawPlaying = playConfirmSawPlaying; }
+                if (sawPlaying) {
+                    synchronized (this) { stopPlayConfirmLocked(); }
+                }
+            }
             call.resolve(new JSObject());
         } catch (Exception e) {
             call.reject("updateState failed: " + e.getMessage());
