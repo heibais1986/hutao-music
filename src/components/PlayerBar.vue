@@ -781,7 +781,23 @@ function handlePlayPauseCommand(cmd) {
     // Pinia 认为在播但媒体已停（系统焦点交接导致）：重新发起，不翻转状态
     const seq = loadSeq
     playAudio().then(status => {
-      if (seq === loadSeq && status === 'failed' && store.currentSong) {
+      if (seq !== loadSeq) return
+      // 【1.7.4】尝试被作废（stale：期间又来了一次焦点变化）且媒体仍未出声时补一次，
+      // 保证「按一次播放键」最终真的把声音放出来，而不是静默失败。
+      if (status === 'stale' && store.isPlaying && !isMediaPlaying()) {
+        setTimeout(() => {
+          if (seq === loadSeq && store.isPlaying && !isMediaPlaying()) {
+            playAudio().then(s2 => {
+              if (seq === loadSeq && s2 === 'failed' && store.currentSong) {
+                store.isPlaying = false
+                loadSong(store.currentSong, { resumeTime: store.currentTime, autoplay: true, forceRefresh: true })
+              }
+            })
+          }
+        }, 400)
+        return
+      }
+      if (status === 'failed' && store.currentSong) {
         store.isPlaying = false
         loadSong(store.currentSong, { resumeTime: store.currentTime, autoplay: true, forceRefresh: true })
       }
@@ -1032,7 +1048,25 @@ function scheduleResumeWaitRetry() {
 // 播放安全性由门控检查（isOtherAppPlaying）保证，与页面可见性无关。
 // focusReturned：本次续播由「焦点已归还」的回调触发——原生看门狗已确认对方静默满 5 秒，
 // 或系统在通话结束后归还了焦点。只有这种情况下的查询超时才按「对方已停」处理，见下方门控处。
+// 恢复尝试是否已在进行中。
+// 【1.7.4 新增】原生侧在等待/交接期间会连续派发「已获焦」回调与「媒体已停止」指令，
+// 每次都进来重试会互相作废（playAudio 用序号丢弃在途请求），结果每次都是 stale、
+// 声音始终起不来。这里限制同一时间只跑一轮恢复。
+let resumeInFlight = false
+
 async function resumeInterruptedAudio(focusReturned = false) {
+  // 已有恢复尝试在跑：不重复发起，避免与在途请求互相作废
+  if (resumeInFlight) return
+  resumeInFlight = true
+  try {
+    await doResumeInterruptedAudio(focusReturned)
+  } finally {
+    resumeInFlight = false
+  }
+}
+
+// 真正的中断续播流程（由 resumeInterruptedAudio 加锁调用）
+async function doResumeInterruptedAudio(focusReturned = false) {
   if (!resumeAfterInterruption || !audio || !store.currentSong) return
   // 媒体已经在播就不必再恢复：可能是 Chromium 在焦点归还后自动续播，或上一轮恢复已成功。
   // 此时若再走 playAudio 重新申请原生焦点，会把 Chromium 刚拿到的焦点顶掉，
@@ -1114,9 +1148,15 @@ function markPlaybackInterrupted() {
 // 焦点回调不等于媒体中断：Chromium 自己也会申请焦点，加载/起播阶段插件会收到一次「假丢失」
 // （起播/续播瞬间 Chromium 再申请焦点并把原生侧请求顶掉），只有真实 pause 事件才代表被打断。
 function onNativeAudioFocusChange(change) {
-  // 先让所有等待中的 Plugin Promise 失效，焦点回调自己决定是否重新发起播放。
-  nativeFocusRequestSeq++
   const granted = typeof change === 'object' && change !== null ? !!change.granted : !!change
+  // 【1.7.4 修复】只有「丢焦」才作废在途的播放请求。
+  // 原实现对任何焦点回调都递增 nativeFocusRequestSeq，结果原生侧成串派发
+  // 「已获焦」回调时（看门狗等待、焦点交接会连续派发），
+  // 在途的 playAudio 全被判成 stale 丢弃，音频始终起不来：
+  // 界面/通知显示「播放中」但没有声音，通知栏再点播放也只会被翻成暂停，
+  // 必须切回 App 由 onWindowFocus 重新拉起 —— 正是「按播放没反应、切回 App 才继续」。
+  // 丢焦仍然要作废：焦点已被收回，此时发声会立刻被系统再次暂停。
+  if (!granted) nativeFocusRequestSeq++
   nativeAudioFocusGranted = granted
   console.log('[hutao] 收到原生焦点回调 granted =', granted)
   // 丢焦时也刷新通知：此刻的播放态以 pause 事件同步过的 store 为准
