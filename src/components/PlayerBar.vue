@@ -746,8 +746,9 @@ function isMediaPlaying() {
   return !!(audio && audio.src && !audio.paused && !audio.ended && !audio.error)
 }
 
-// 处理通知栏/锁屏/线控的播放类命令：幂等，且无论 Pinia 标志如何都收敛到「播放」。
-function handleNativePlayCommand(cmd) {
+// 处理播放类播控命令（原生通知栏/锁屏/线控 与 浏览器媒体会话共用）：
+// 幂等，且以媒体元素真实状态为准收敛到「播放」或「暂停」。
+function handlePlayPauseCommand(cmd) {
   if (!store.currentSong) return
   const playing = isMediaPlaying()
   // playPause 的语义由媒体真实状态决定，不能用 Pinia 标志判断——通知栏图标
@@ -1299,8 +1300,14 @@ function setupMediaSession() {
       navigator.mediaSession.playbackState = store.isPlaying ? 'playing' : 'paused'
     }
     try {
-      navigator.mediaSession.setActionHandler('play', () => store.togglePlay())
-      navigator.mediaSession.setActionHandler('pause', () => store.togglePlay())
+      // 【1.7.4】播控按「目标状态」执行，不再简单翻转播放标志。
+      // 原因：播放标志与媒体元素真实状态可能不同步（例如系统暂停了媒体但没派发 pause 事件），
+      // 这时按播放键若只翻转标志，就会把「播放」翻成「暂停」，表现为按了没反应；
+      // 而切回页面时 onWindowFocus 会按真实状态自动续播，于是又出现
+      // 「任务栏按播放没用、切到 App 才继续播」的现象。
+      // 这里与原生通知栏命令共用同一套判定（以媒体元素真实状态为准）。
+      navigator.mediaSession.setActionHandler('play', () => handlePlayPauseCommand('play'))
+      navigator.mediaSession.setActionHandler('pause', () => handlePlayPauseCommand('pause'))
       navigator.mediaSession.setActionHandler('nexttrack', () => store.playNext())
       navigator.mediaSession.setActionHandler('previoustrack', () => store.playPrev())
     } catch { /* 个别平台不支持个别 action，忽略 */ }
@@ -1417,7 +1424,7 @@ function setupNativeMedia() {
       case 'play':
       case 'pause':
       case 'playPause':
-        handleNativePlayCommand(cmd)
+        handlePlayPauseCommand(cmd)
         break
       case 'next':
         store.playNext()

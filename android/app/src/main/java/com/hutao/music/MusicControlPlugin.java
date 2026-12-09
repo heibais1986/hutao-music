@@ -152,6 +152,13 @@ public class MusicControlPlugin extends Plugin {
     private AudioTrack keepAliveTrack;
     // 本轮等待的起始时间：用于判断保活是否超时
     private long resumeWatchStartedAt = 0;
+    // 保活自愈的重试节奏与次数上限：音轨创建失败或被系统回收时重试拉起，
+    // 超过上限就放弃（音频 HAL 真出问题时反复重建也没有意义）
+    private static final long KEEPALIVE_RETRY_INTERVAL_MS = 10000;
+    private static final int KEEPALIVE_RETRY_MAX = 12;
+    private boolean keepAliveRetryScheduled = false;
+    private int keepAliveRetryCount = 0;
+    private final Runnable keepAliveRetryRunnable = this::keepAliveRetryTick;
     // WebView 所在页面是否可见：前台不存在被冻结的问题，只在后台才需要保活
     private boolean webViewForeground = true;
 
@@ -777,11 +784,40 @@ public class MusicControlPlugin extends Plugin {
         // 这一轮额外受 RESUME_KEEPALIVE_MAX_MS 约束，避免长时间无人理睬还占着音频通道。
         boolean waitingKeepAlive = resumeWatchRunning
                 && SystemClock.elapsedRealtime() - resumeWatchStartedAt < RESUME_KEEPALIVE_MAX_MS;
-        if (background && (intendPlay || waitingKeepAlive)) {
-            startKeepAliveTrackLocked();
+        // 【1.7.4 新增】后台「暂停但还有歌可播」时也要保活。
+        // 根因：用户主动暂停后 App 完全静默，OriginOS 等国产 ROM 会用 cgroup 冻结
+        // 整个进程（连 WebView 渲染进程一起冻），之后通知栏/任务栏的播放键命令
+        // 根本送不进冻结中的 WebView —— 表现就是「按播放键不会继续播放，
+        // 只能切回 App」。只要还有歌可播，后台就保持一段静音输出，冻结就不会发生，
+        // 网页随时能收到播放命令。
+        // 没有歌时（sTitle 为空）不保活，避免空转耗电。
+        boolean pausedButPlayable = MediaPlaybackService.hasLoadedSong();
+        if (background && (intendPlay || waitingKeepAlive || pausedButPlayable)) {
+            if (!startKeepAliveTrackLocked()) {
+                // 音轨没起来：安排重试，别让 App 就此静默被冻结
+                scheduleKeepAliveRetryLocked();
+            }
         } else {
             stopKeepAliveTrackLocked();
         }
+    }
+
+    /**
+     * 用户从通知栏/系统媒体面板/耳机线控点了播放：确保后台保活音轨在运行。
+     *
+     * 为什么需要：进程被 ROM 冻结后，播放命令要等到解冻才会送达网页；
+     * 解冻瞬间如果不重新保活，App 很可能再次被冻结，播放刚起就被冻回去。
+     * 这里在收到播放意图时先把保活拉起来，保证播放过程不会再被冻住。
+     */
+    public static void onUserPlayRequested() {
+        MusicControlPlugin p = instance;
+        if (p == null) return;
+        p.mainHandler.post(() -> {
+            synchronized (p) {
+                if (p.webViewForeground) return;
+                if (!p.startKeepAliveTrackLocked()) p.scheduleKeepAliveRetryLocked();
+            }
+        });
     }
 
     // 彻底停掉后台相关的一切（插件销毁时调用）；调用方需已持有 this 锁
@@ -887,6 +923,10 @@ public class MusicControlPlugin extends Plugin {
     private void stopKeepAliveTrackLocked() {
         AudioTrack track = keepAliveTrack;
         keepAliveTrack = null;
+        // 不再需要保活：取消待执行的重试，避免稍后又凭空把音轨拉起来
+        keepAliveRetryScheduled = false;
+        keepAliveRetryCount = 0;
+        mainHandler.removeCallbacks(keepAliveRetryRunnable);
         if (track == null) return;
         Log.i(TAG, "保活音轨收掉");
         try {
@@ -898,11 +938,65 @@ public class MusicControlPlugin extends Plugin {
     }
 
     // 启动保活音轨（已存在则复用）；调用方需已持有 this 锁
-    private void startKeepAliveTrackLocked() {
+    // 返回值：保活是否真的在出声（音轨存在且处于播放态）
+    private boolean startKeepAliveTrackLocked() {
+        // 已有的音轨若被系统回收（音频 HAL 重置）就不再出声了：此时重建，
+        // 否则 App 重新变静默，又会被 ROM 冻结，播放键就再也按不动了
+        if (keepAliveTrack != null
+                && keepAliveTrack.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+            Log.i(TAG, "保活音轨已失效，重建");
+            try {
+                keepAliveTrack.release();
+            } catch (Exception ignored) {
+                // 释放失败不影响重建
+            }
+            keepAliveTrack = null;
+        }
         if (keepAliveTrack == null) {
             keepAliveTrack = createSilentTrack();
             Log.i(TAG, "保活音轨启动: " + (keepAliveTrack != null ? "成功" : "失败"));
         }
+        return keepAliveTrack != null
+                && keepAliveTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING;
+    }
+
+    /**
+     * 保活自愈：音轨创建失败或被系统回收时，定期重试把静默输出拉起来。
+     *
+     * 为什么需要：保活音轨是「不被 ROM 冻结」的唯一保障，一旦它哑掉，
+     * App 静默后就会被冻结，通知栏播放键随之失灵。系统回收音轨、音频 HAL
+     * 短暂被占用都会造成这种情况，重试几次通常就能恢复。
+     * 次数上限避免音频 HAL 真坏时无限空转。
+     */
+    private void keepAliveRetryTick() {
+        synchronized (this) {
+            keepAliveRetryScheduled = false;
+            if (webViewForeground) return;
+            // 只在「确实还需要保活」时重试
+            boolean needed = MediaPlaybackService.isPlaybackIntended()
+                    || MediaPlaybackService.hasLoadedSong();
+            if (!needed || keepAliveRetryCount >= KEEPALIVE_RETRY_MAX) return;
+            // 音轨还在且确实在出声：无需处理
+            if (keepAliveTrack != null
+                    && keepAliveTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                keepAliveRetryCount = 0;
+                return;
+            }
+            keepAliveRetryCount++;
+            if (startKeepAliveTrackLocked()) {
+                keepAliveRetryCount = 0;
+                return;
+            }
+            scheduleKeepAliveRetryLocked();
+        }
+    }
+
+    // 安排一次保活重试；调用方需已持有 this 锁
+    private void scheduleKeepAliveRetryLocked() {
+        if (keepAliveRetryScheduled) return;
+        keepAliveRetryScheduled = true;
+        mainHandler.removeCallbacks(keepAliveRetryRunnable);
+        mainHandler.postDelayed(keepAliveRetryRunnable, KEEPALIVE_RETRY_INTERVAL_MS);
     }
 
     // 看门狗每秒执行一次：有人在播则重新计时静默，静默满 5 秒即派发恢复

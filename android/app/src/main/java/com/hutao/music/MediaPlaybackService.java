@@ -249,7 +249,12 @@ public class MediaPlaybackService extends Service {
         mediaSession = new MediaSession(this, "hutao_media_session");
         mediaSession.setCallback(new MediaSession.Callback() {
             @Override
-            public void onPlay() { MusicControlPlugin.dispatchToWeb("play"); }
+            public void onPlay() {
+                // 用户从系统媒体面板/耳机线控点了播放：先确保后台保活起来，
+                // 否则刚恢复播放就被 ROM 冻结，网页随即收不到状态变化
+                MusicControlPlugin.onUserPlayRequested();
+                MusicControlPlugin.dispatchToWeb("play");
+            }
 
             @Override
             public void onPause() { MusicControlPlugin.dispatchToWeb("pause"); }
@@ -302,6 +307,7 @@ public class MediaPlaybackService extends Service {
         String action = intent == null ? null : intent.getAction();
         if (ACTION_PLAY_PAUSE.equals(action)) {
             // 播/停由网页决定：这里只发指令，不擅自改 sPlaying，避免与 JS 状态错位
+            MusicControlPlugin.onUserPlayRequested();
             MusicControlPlugin.dispatchToWeb("playPause");
             return START_STICKY;
         }
@@ -865,6 +871,21 @@ public class MediaPlaybackService extends Service {
         return sPlaying || sInterrupted;
     }
 
+    /**
+     * 当前是否还有「可播放的歌曲」。
+     *
+     * 【1.7.4 新增】用于后台暂停态的保活判定：用户暂停后 App 完全静默，
+     * 国产 ROM（OriginOS）会在几十秒到几分钟内用 cgroup 冻结整个进程，
+     * 连 WebView 渲染进程一起冻住 —— 此时通知栏/任务栏的播放键命令送不进
+     * 冻结中的 WebView，表现为「按播放键没反应，必须切回 App 才能继续播」。
+     * 只要还有歌可播，后台就要保持静默输出，避免被冻结（详见 MusicControlPlugin 的保活说明）。
+     *
+     * @return 已有歌曲信息（歌名非空）时为 true；没有歌曲时为 false
+     */
+    public static boolean hasLoadedSong() {
+        return !sTitle.isEmpty();
+    }
+
     /** 服务在运行时收到状态推送以外的刷新需求时，主动更新已显示的通知 */
     private void notifyNow() {
         notifyNow(null);
@@ -1045,6 +1066,15 @@ public class MediaPlaybackService extends Service {
         } catch (Exception ignored) {
             // 收尾失败不影响后续释放
         }
+        // 【1.7.4 新增】清空静态播放状态：服务没了就没有「可播放的歌」了，
+        // 原生侧据此把后台保活音轨收掉，避免服务已死却还占着音频通道耗电。
+        sTitle = "";
+        sArtist = "";
+        sAlbum = "";
+        sPlaying = false;
+        sInterrupted = false;
+        sEnded = false;
+        MusicControlPlugin.onPlaybackIntentChanged();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         coverExecutor.shutdownNow();
         if (mediaSession != null) {
