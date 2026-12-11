@@ -9,7 +9,11 @@
           <!-- LED环形频谱包围封面 -->
           <canvas v-if="showSpectrum" ref="ringSpecRef" class="ring-spectrum" :class="{ spinning: store.isPlaying }"></canvas>
           <img v-if="playerStyle === 'disc' && store.currentSong.cover && !coverBroken" :src="store.currentSong.cover" alt="" class="album-art" :class="{ spinning: store.isPlaying }" @error="onImgError" />
-          <!-- 黑胶样式或封面缺失时显示复古黑胶唱片 -->
+          <!-- 复古黑胶：把当前歌曲封面嵌进唱片中心贴纸位（仿网易云黑胶），整盘随播放旋转 -->
+          <div v-else-if="playerStyle === 'vinyl' && store.currentSong.cover && !coverBroken" class="album-art vinyl-disc vinyl-cover-disc" :class="{ spinning: store.isPlaying }">
+            <img :src="store.currentSong.cover" alt="" class="vinyl-cover" @error="onImgError" />
+          </div>
+          <!-- 封面缺失或加载失败时回退为通用复古黑胶唱片 -->
           <div v-else class="album-art vinyl-disc" :class="{ spinning: store.isPlaying }" v-html="vinylSvg"></div>
         </div>
         <div class="song-meta">
@@ -452,7 +456,9 @@ watch(ringSpecRef, (el) => {
 .lyrics-view {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  /* 全屏沉浸层需盖过侧边栏(z-index:120)：否则窄桌面窗口下唱片左半被侧栏裁掉、
+     左上角返回按钮也被挡住点不到；播放条(200)仍浮于其上可操作 */
+  z-index: 130;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -578,6 +584,24 @@ watch(ringSpecRef, (el) => {
 }
 .vinyl-disc.small {
   box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+}
+
+/* 带封面的黑胶盘：黑色胶底 + 细密同心纹槽 + 左上高光，营造真实黑胶质感 */
+.vinyl-cover-disc {
+  background:
+    radial-gradient(circle at 32% 26%, rgba(255,255,255,0.10), rgba(255,255,255,0) 46%),
+    repeating-radial-gradient(circle at 50% 50%, #101014 0 3px, #1c1c22 3px 4px);
+}
+
+/* 封面占盘面 64%（百分比 sizing，随 220px 频谱盘和手机端 180/150px 自动缩放），
+   深色描边 + 外圈亮线让封面像贴在胶盘上的圆形贴纸 */
+.vinyl-cover-disc .vinyl-cover {
+  width: 64%;
+  height: 64%;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 3px solid rgba(0,0,0,0.55);
+  box-shadow: 0 0 0 2px rgba(255,255,255,0.08), 0 6px 18px rgba(0,0,0,0.5);
 }
 
 @keyframes album-spin {
