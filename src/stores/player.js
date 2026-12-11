@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import {
   getPlaylist, savePlaylist, addRecentPlay, getVolume, saveVolume,
   getPlaybackSession, savePlaybackSession, clearPlaybackSession
@@ -27,7 +27,9 @@ export const usePlayerStore = defineStore('player', () => {
   const rawLyrics = ref('')
   const rawTransLyrics = ref('')
   const currentLyricIndex = ref(-1)
-  const desktopLyrics = ref(false)
+  // 桌面歌词开关持久化：App 用户开启后重启仍保持，不用每次重新打开
+  const desktopLyrics = ref(localStorage.getItem('hutao_dl_on') === '1')
+  watch(desktopLyrics, v => localStorage.setItem('hutao_dl_on', v ? '1' : '0'))
   const showLyricsPanel = ref(false)
   const seekTime = ref(-1)
   // 收藏变更版本号：任意入口（播放条/榜单/歌曲卡）收藏变动后 +1，首页据此刷新"我的喜欢"列表

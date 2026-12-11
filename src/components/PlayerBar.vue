@@ -73,6 +73,10 @@
         <button class="ctrl-btn" @click="openPlayerSettings" title="播放器设置">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
+        <!-- 桌面歌词开关：手机迷你条隐藏了右侧整组控件，全屏动作行是 App 端主要入口 -->
+        <button class="ctrl-btn" :class="{ active: store.desktopLyrics }" @click="store.desktopLyrics = !store.desktopLyrics" title="桌面歌词">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M21 2H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h7v2H8v2h8v-2h-2v-2h7c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H3V4h18v12z"/></svg>
+        </button>
       </div>
 
       <div class="player-center">
@@ -222,9 +226,12 @@
       <Playlist v-if="store.showPlaylist" />
     </transition>
 
-    <!-- 频谱可视化：根据样式切换波形或环形 -->
+    <!-- 停靠式桌面歌词：占据播放栏上方原频谱槽位，开启时频谱让位 -->
+    <DesktopLyrics />
+
+    <!-- 频谱可视化：根据样式切换波形或环形；桌面歌词开启时让出播放栏上方槽位 -->
     <transition name="fade">
-      <div v-if="store.currentSong && showSpectrum" class="spectrum-overlay" :class="'style-' + spectrumStyle">
+      <div v-if="store.currentSong && showSpectrum && !store.desktopLyrics" class="spectrum-overlay" :class="'style-' + spectrumStyle">
         <!-- 波形线条频谱 -->
         <AudioVisualizer
           v-if="spectrumStyle === 'waveform'"
@@ -279,6 +286,7 @@ import { initAudioGraph, enableSpectrumGraph, setGraphVolume, resumeAudio, setSp
 import { nativeUpdateState, nativeSetPlaybackActive, nativeIsOtherAppPlaying, nativeStartResumeWatch, nativeStopResumeWatch, registerNativeMediaCommands, unregisterNativeMediaCommands, isNativeApp, nativeClearHeadsetPause, watchWebAudioOutputDisconnect, resolvePlayCommandTarget, isStartupPauseRecoverable } from '../utils/nativeMedia'
 import Playlist from './Playlist.vue'
 import AudioVisualizer from './AudioVisualizer.vue'
+import DesktopLyrics from './DesktopLyrics.vue'
 
 const store = usePlayerStore()
 const router = useRouter()

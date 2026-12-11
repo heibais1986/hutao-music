@@ -379,8 +379,7 @@ export function clearPlaybackSession() {
 }
 
 const DL_KEYS = {
-  COLOR: 'musichub_desktop_lyrics_color',
-  POS: 'musichub_desktop_lyrics_pos'
+  COLOR: 'musichub_desktop_lyrics_color'
 }
 
 export function getDesktopLyricsColor() {
@@ -389,20 +388,4 @@ export function getDesktopLyricsColor() {
 
 export function setDesktopLyricsColor(c) {
   localStorage.setItem(DL_KEYS.COLOR, c)
-}
-
-export function getDesktopLyricsPos() {
-  const saved = localStorage.getItem(DL_KEYS.POS)
-  if (!saved) return { top: 80, left: 24 }
-  const pos = JSON.parse(saved)
-  // 兼容旧版本存的是 right：转成 left
-  if (pos.left == null && pos.right != null) {
-    const width = parseInt(localStorage.getItem('musichub_dl_width')) || 320
-    return { top: pos.top, left: Math.max(0, window.innerWidth - pos.right - width) }
-  }
-  return { top: pos.top, left: pos.left }
-}
-
-export function setDesktopLyricsPos(pos) {
-  localStorage.setItem(DL_KEYS.POS, JSON.stringify(pos))
 }

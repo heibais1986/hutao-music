@@ -27,7 +27,6 @@
   </transition>
   <!-- 仿网易云手机端底部导航（组件内部自带 ≤767px 显示控制） -->
   <MobileTabBar />
-  <DesktopLyrics />
 
   <transition name="fade">
     <div v-if="showUpdate" class="dialog-mask" @click.self="showUpdate = false">
@@ -100,7 +99,6 @@ import { ref, onMounted } from 'vue'
 import NavBar from './components/NavBar.vue'
 import PlayerBar from './components/PlayerBar.vue'
 import MobileTabBar from './components/MobileTabBar.vue'
-import DesktopLyrics from './components/DesktopLyrics.vue'
 import { APP_VERSION } from './version'
 import { fetchLatestVersion } from './services/api'
 import { refreshLxSourceInBackground } from './services/lxMusicSource'

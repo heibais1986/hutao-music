@@ -93,6 +93,15 @@
               <button class="ms-option" :class="{ active: playerStyle === 'plain' }" @click="setStyle('plain')">经典</button>
             </div>
           </div>
+          <!-- 桌面歌词：手机端歌词页不显示横排桌面歌词按钮，开关收进设置面板 -->
+          <div class="ms-group">
+            <div class="ms-label">桌面歌词</div>
+            <div class="ms-options">
+              <button class="ms-option" :class="{ active: !store.desktopLyrics }" @click="store.desktopLyrics = false">关</button>
+              <button class="ms-option" :class="{ active: store.desktopLyrics }" @click="store.desktopLyrics = true">开</button>
+            </div>
+            <div class="ms-hint">开启后歌词条固定在播放栏上方，切歌自动换词</div>
+          </div>
           <div class="ms-group">
             <div class="ms-label">封面频谱</div>
             <div class="ms-options">
