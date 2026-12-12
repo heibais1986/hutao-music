@@ -1,13 +1,48 @@
 import { defineStore } from 'pinia'
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, toRaw } from 'vue'
 import {
   getPlaylist, savePlaylist, addRecentPlay, getVolume, saveVolume,
-  getPlaybackSession, savePlaybackSession, clearPlaybackSession
+  getPlaybackSession, savePlaybackSession, clearPlaybackSession,
+  getShuffleState, saveShuffleState, clearShuffleState
 } from '../utils/storage'
 
 // 收藏/历史改用 IndexedDB 后 addRecentPlay 为异步，播放流程不等待返回值，静默失败即可
 function recordRecent(song) {
   addRecentPlay(song).catch(() => {})
+}
+
+// ---------- 随机播放：整列表洗牌，一轮之内每首歌恰好播一次 ----------
+// 旧做法每切一次歌都在「除当前歌曲外的 N-1 首」里等概率重抽，播过的歌并不会出局（有放回抽样），
+// 于是有的歌短时间内反复出现、有的歌很久都轮不到：N 首歌要切约 N·lnN 次才能都听到一遍。
+// 现在把全部歌洗一次牌排成待播队列，从队首依次播，播完再排下一轮。
+// 下一轮的顺序不是整体重洗（那样上一轮末尾刚听过的歌可能排到新一轮开头，照样很快重复），
+// 而是带约束地打乱，保证同一首歌相邻两次播放的间隔落在 N/2 ~ 1.5N 之间：
+// 既不会很快重复，也不会太久听不到。队列是确定的，所以"下一首"还能被精确预取。
+
+// 播放历史的基础保留量。实际保留量 = 当前列表长度 + 这个值：
+// 一轮最多播 n 首，必须让整轮都留在历史里，否则列表很大时这一轮前面播过的歌会被忘掉、
+// 被当成新歌重新排进队列；多留的这部分供"上一首"跨轮回溯，同时避免长时间挂机无限增长
+const SHUFFLE_HISTORY_BASE = 2000
+
+// 没有 id 的歌曲按对象身份发的临时 key。队列要能序列化落盘，所以不能直接存歌曲对象
+let anonKeySeq = 0
+const anonKeys = new WeakMap()
+
+// 取歌曲在随机队列里使用的 key：有 id 用 id（与播放列表去重、按 id 查下标的口径一致）；
+// 没有 id 的歌按对象身份发临时 key 兜底，否则它们会全部被当成同一首。
+// song：播放列表里的歌曲对象；没有传歌曲时返回 null
+function songKey(song) {
+  if (!song) return null
+  // 统一按原始对象算：同一个对象经响应式代理访问时也要得到相同的 key
+  song = toRaw(song)
+  const id = song.id
+  if (id != null && id !== '') return id
+  let key = anonKeys.get(song)
+  if (key === undefined) {
+    key = `#anon${++anonKeySeq}`
+    anonKeys.set(song, key)
+  }
+  return key
 }
 
 export const usePlayerStore = defineStore('player', () => {
@@ -41,6 +76,19 @@ export const usePlayerStore = defineStore('player', () => {
 
   const nextMode = computed(() => playModes[(playModes.indexOf(playMode.value) + 1) % playModes.length])
 
+  // 随机队列（存歌曲 key，见 songKey），只在随机模式下有内容：
+  // shuffleQueue：本轮还没播的歌，按即将播放的先后排列，队首就是下一首；
+  // shuffleHistory：播放历史，按播放先后排列，末尾永远是当前这首（排下一轮顺序、"上一首"回溯都用它）。
+  // 启动时恢复上次的存档：App 被系统回收后重开要接着这一轮播，否则刚播过的歌又很快再出现
+  const savedShuffle = playMode.value === 'random' ? getShuffleState() : null
+  let shuffleQueue = savedShuffle?.queue || []
+  let shuffleHistory = savedShuffle?.history || []
+  // 播放列表的 key → 首次出现的下标，以及它是否需要按当前列表重建。
+  // 列表可能很大，每次切歌都重新扫描一遍太浪费，所以只在列表真的变化后才重建；
+  // 播放列表只在本 store 内修改，各修改入口改完把 shuffleDirty 置回 true
+  let shuffleIndex = new Map()
+  let shuffleDirty = true
+
   // 把当前播放会话写入 localStorage；进度由 PlayerBar 的 timeupdate 低频刷新，
   // 切歌/暂停/切模式等关键状态变化时立即保存，保证后台被回收后仍能续播。
   function persistPlayback() {
@@ -59,6 +107,8 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function playSong(song) {
+    // 随机模式下先整理一次：确保切换前的当前这首已在播放历史末尾（排下一轮顺序要用到它）
+    if (playMode.value === 'random') normalizeShuffle()
     currentSong.value = song
     const idx = playlist.value.findIndex(s => s.id === song.id)
     if (idx === -1) {
@@ -66,6 +116,18 @@ export const usePlayerStore = defineStore('player', () => {
       currentIndex.value = 0
     } else {
       currentIndex.value = idx
+    }
+    shuffleDirty = true
+    // 随机模式下手动点歌也要同步队列：点的这首已经播了，从待播队列摘掉（本轮后面不会再排到它），
+    // 并成为播放历史末尾（即当前这首），"上一首"据此回到之前在播的那首。
+    // 重复点当前正在播的这首歌不算切换，不动队列
+    if (playMode.value === 'random') {
+      const key = currentSongKey()
+      if (shuffleHistory[shuffleHistory.length - 1] !== key) {
+        shuffleQueue = shuffleQueue.filter(k => k !== key)
+        pushShuffleHistory(key)
+        persistShuffle()
+      }
     }
     currentTime.value = 0
     duration.value = 0
@@ -82,21 +144,183 @@ export const usePlayerStore = defineStore('player', () => {
     }
   }
 
-  // 随机播放取下一首的索引：排除当前正在播的歌曲，避免连着抽到同一首。
-  // 做法是在"去掉自己"后的 len-1 个候选里等概率抽一个，再往后偏移映射回原索引，
-  // 这样每个候选概率仍相等（1/(len-1)），也不会像反复重抽那样有收敛问题。
-  function randomOtherIndex() {
-    const len = playlist.value.length
-    if (len <= 1) return Math.max(currentIndex.value, 0)
-    // 当前索引失效（-1，例如恢复的歌曲不在列表里）时没有"自己"要排除，直接全列表等概率抽
-    if (currentIndex.value < 0) return Math.floor(Math.random() * len)
-    return (currentIndex.value + 1 + Math.floor(Math.random() * (len - 1))) % len
+  // 当前这首歌的 key；当前没有歌（或不在列表里）时返回 null
+  function currentSongKey() {
+    return songKey(playlist.value[currentIndex.value])
+  }
+
+  // 把 key 对应的歌记入播放历史末尾（即成为当前这首）
+  function pushShuffleHistory(key) {
+    shuffleHistory.push(key)
+    // 超出保留量时丢弃最早的（当前这首在末尾，不会被丢）
+    const limit = SHUFFLE_HISTORY_BASE + playlist.value.length
+    if (shuffleHistory.length > limit) shuffleHistory.splice(0, shuffleHistory.length - limit)
+  }
+
+  // 随机队列落盘：队列或历史每次变化后调用
+  function persistShuffle() {
+    saveShuffleState({ queue: shuffleQueue, history: shuffleHistory })
+  }
+
+  // 清空随机队列（含存档）：离开随机模式、替换或清空播放列表时调用。
+  // 其他模式下切歌不会同步进队列，留着只会变成过期数据
+  function resetShuffle() {
+    shuffleQueue = []
+    shuffleHistory = []
+    shuffleDirty = true
+    clearShuffleState()
+  }
+
+  // 把一批歌 keys 插进待播队列的随机位置：每首落在任意位置的概率都相同
+  function enqueueShuffle(keys) {
+    for (const key of keys) {
+      shuffleQueue.splice(Math.floor(Math.random() * (shuffleQueue.length + 1)), 0, key)
+    }
+  }
+
+  // 播放列表变过后，按当前列表校正随机队列和历史（由 normalizeShuffle 在 shuffleDirty 时调用）
+  function syncShuffleWithPlaylist() {
+    // 直接遍历原始数组而不是响应式代理：经代理逐个访问元素要慢上百倍
+    const list = toRaw(playlist.value)
+    const index = new Map()
+    for (let i = 0; i < list.length; i++) {
+      const key = songKey(list[i])
+      // 同一 key 重复出现时只认第一首，随机里也只算一首
+      if (!index.has(key)) index.set(key, i)
+    }
+    shuffleIndex = index
+    // 已移出列表的歌从历史和队列里剔除
+    shuffleHistory = shuffleHistory.filter(key => index.has(key))
+    const queued = new Set(shuffleQueue)
+    shuffleQueue = shuffleQueue.filter(key => index.has(key))
+    // 队列空了由调用方排下一轮
+    if (!shuffleQueue.length) return
+    // 本轮还没播完：新加入列表、且没播过的歌插到队列的随机位置（本轮就能播到）
+    const played = new Set(shuffleHistory)
+    const fresh = []
+    for (const key of index.keys()) {
+      if (!queued.has(key) && !played.has(key)) fresh.push(key)
+    }
+    enqueueShuffle(fresh)
+  }
+
+  // 本轮播完后排下一轮的顺序，返回新的待播队列（包含当前这首，它在下一轮同样播一次）。
+  // 每首歌先按"距上次播放的远近"定一个基准位置（刚播过的排最后，越久没播越靠前，
+  // 理想情况下每首歌恰好每隔 N 首播一次），再加 [0, N/2) 的随机扰动后排序。
+  // 排序后每首歌的新位置最多比基准前移/后移 N/2，所以相邻两次播放的间隔落在 N/2 ~ 1.5N 之间
+  function nextRoundOrder() {
+    const n = shuffleIndex.size
+    const curKey = currentSongKey()
+    // 列表里只有当前这一首时没有下一轮可排，返回空队列（切歌时据此保持不动）
+    if (n === 0 || (n === 1 && curKey !== null)) return []
+    // 历史末尾是最近播的：上次播放在历史第 pos 位的歌，距今已隔 end-pos 首
+    const lastPos = new Map()
+    for (let i = 0; i < shuffleHistory.length; i++) lastPos.set(shuffleHistory[i], i)
+    const end = shuffleHistory.length - 1
+    const items = []
+    for (const key of shuffleIndex.keys()) {
+      const pos = lastPos.get(key)
+      // 播过的歌：基准为负说明很久没播，按最靠前算。
+      // 没播过的歌一律按最靠前算（它们最该先播）：这样刚进入随机模式时正在播的那首会排在本轮最后，
+      // 不会很快又听到；若给它们随机基准，偶尔会把它挤到本轮很靠前的位置
+      const base = pos === undefined ? 0 : Math.max(0, n - 1 - (end - pos))
+      items.push({ key, rank: base + Math.random() * n / 2 })
+    }
+    items.sort((a, b) => a.rank - b.rank)
+    return items.map(item => item.key)
+  }
+
+  // 整理随机队列（切歌、预取前都会调用，只整理不消费）
+  function normalizeShuffle() {
+    const curKey = currentSongKey()
+    // 历史末尾应是当前这首：刚进入随机模式、移除当前歌曲后换了歌等情况在这里补记
+    if (curKey !== null && shuffleHistory[shuffleHistory.length - 1] !== curKey) pushShuffleHistory(curKey)
+    // 播放列表变过才重新对照一遍列表，否则沿用现有队列
+    if (shuffleDirty) {
+      syncShuffleWithPlaylist()
+      shuffleDirty = false
+    }
+    // 队列空了 = 本轮播完（或刚进入随机模式）：排下一轮
+    if (!shuffleQueue.length) shuffleQueue = nextRoundOrder()
+    // 队首不能是当前这首（否则连着重复）。正常排下一轮时不会出现，这里兜底：
+    // 队列里只剩当前这首就重排下一轮，否则把它挪到队尾
+    if (shuffleQueue[0] === curKey) {
+      if (shuffleQueue.length === 1) shuffleQueue = nextRoundOrder()
+      else shuffleQueue.push(shuffleQueue.shift())
+    }
+  }
+
+  // key 对应的歌在播放列表中的下标，找不到返回 -1（查的是 normalizeShuffle 维护的缓存）
+  function indexOfShuffleKey(key) {
+    const idx = shuffleIndex.get(key)
+    return idx === undefined ? -1 : idx
+  }
+
+  // 随机模式下"下一首"在播放列表中的下标：只预览、不消费队列。
+  // 没有别的歌可切（列表只有当前这一首）时返回当前下标，与顺序模式单首列表的行为一致
+  function peekShuffleIndex() {
+    normalizeShuffle()
+    const key = shuffleQueue[0]
+    if (key === undefined) return currentIndex.value
+    const idx = indexOfShuffleKey(key)
+    // 整理后队首一定在列表里，这里只是兜底
+    return idx < 0 ? currentIndex.value : idx
+  }
+
+  // 随机模式取"上一首"在播放列表中的下标：优先回到上一首播过的歌；
+  // 没有历史可回溯（刚进入随机模式）时取待播队列排在最后的一首，不会和"下一首"撞成同一首。
+  // 当前这首放回队首，之后点"下一首"能沿原路前进
+  function takeShufflePrevIndex() {
+    normalizeShuffle()
+    const curIndex = currentIndex.value
+    const curKey = currentSongKey()
+    // 回溯目标：历史里当前这首的前一首
+    const hasCur = curKey !== null && shuffleHistory[shuffleHistory.length - 1] === curKey
+    let prevKey = hasCur && shuffleHistory.length > 1 ? shuffleHistory[shuffleHistory.length - 2] : undefined
+    // 没有更早的历史：改取待播队列里排在最后的、且不是当前这首的歌
+    let from = -1
+    if (prevKey === undefined) {
+      for (let i = shuffleQueue.length - 1; i >= 0; i--) {
+        if (shuffleQueue[i] !== curKey) {
+          prevKey = shuffleQueue[i]
+          from = i
+          break
+        }
+      }
+    }
+    // 没有别的歌可切：与顺序模式单首列表一致，保持不动
+    if (prevKey === undefined) return curIndex
+    const prevIndex = indexOfShuffleKey(prevKey)
+    // 整理后它一定在列表里，这里只是兜底
+    if (prevIndex < 0) return curIndex
+    // 当前这首出历史、放回队首；出历史后末尾自然就是上一首，不必再记。
+    // 目标取自队列时它原本不在历史末尾，才需要补记为当前这首
+    if (hasCur) shuffleHistory.pop()
+    if (from >= 0) shuffleQueue.splice(from, 1)
+    if (curKey !== null) shuffleQueue.unshift(curKey)
+    if (from >= 0) shuffleHistory.push(prevKey)
+    return prevIndex
+  }
+
+  // 预览"下一首"会是哪首歌而不真正切换，供播放条提前预取播放地址和音频。
+  // 随机模式下就是待播队列的队首，所以预取的歌和实际切到的歌一致
+  function peekNextSong() {
+    const list = playlist.value
+    if (!list.length) return null
+    if (playMode.value === 'random') return list[peekShuffleIndex()]
+    return list[(currentIndex.value + 1) % list.length]
   }
 
   function playNext() {
     if (playlist.value.length === 0) return
     if (playMode.value === 'random') {
-      currentIndex.value = randomOtherIndex()
+      const nextIndex = peekShuffleIndex()
+      // 队首出队成为下一首，同时成为播放历史的末尾（即当前这首）
+      if (shuffleQueue.length) {
+        pushShuffleHistory(shuffleQueue.shift())
+        persistShuffle()
+      }
+      currentIndex.value = nextIndex
     } else {
       currentIndex.value = (currentIndex.value + 1) % playlist.value.length
     }
@@ -111,8 +335,10 @@ export const usePlayerStore = defineStore('player', () => {
   function playPrev() {
     if (playlist.value.length === 0) return
     if (playMode.value === 'random') {
-      // 随机模式下"上一首"没有历史可回溯，同样随机取一首不是当前歌曲的
-      currentIndex.value = randomOtherIndex()
+      // 回到上一首播过的歌（见 takeShufflePrevIndex），没有别的歌可切时保持不动
+      const prevIndex = takeShufflePrevIndex()
+      if (prevIndex !== currentIndex.value) persistShuffle()
+      currentIndex.value = prevIndex
     } else {
       currentIndex.value = (currentIndex.value - 1 + playlist.value.length) % playlist.value.length
     }
@@ -127,6 +353,7 @@ export const usePlayerStore = defineStore('player', () => {
   function addToPlaylist(song) {
     if (!playlist.value.find(s => s.id === song.id)) {
       playlist.value.push(song)
+      shuffleDirty = true
       savePlaylist(playlist.value)
     }
   }
@@ -151,6 +378,9 @@ export const usePlayerStore = defineStore('player', () => {
       currentIndex.value--
     }
     playlist.value.splice(idx, 1)
+    shuffleDirty = true
+    // 列表被删空后随机队列已无意义，一并清掉（否则会作为过期存档一直留着）
+    if (!playlist.value.length) resetShuffle()
     savePlaylist(playlist.value)
     persistPlayback()
   }
@@ -162,6 +392,8 @@ export const usePlayerStore = defineStore('player', () => {
     isPlaying.value = false
     currentTime.value = 0
     duration.value = 0
+    // 列表都没了，随机队列和存档一并清掉
+    resetShuffle()
     savePlaylist(playlist.value)
     clearPlaybackSession()
   }
@@ -173,6 +405,8 @@ export const usePlayerStore = defineStore('player', () => {
 
   function togglePlayMode() {
     playMode.value = nextMode.value
+    // 离开随机模式就清掉随机队列，下次进入时按当时的列表重新洗牌
+    if (playMode.value !== 'random') resetShuffle()
     persistPlayback()
   }
 
@@ -189,6 +423,8 @@ export const usePlayerStore = defineStore('player', () => {
   function playAll(songs) {
     if (!songs?.length) return
     playlist.value = [...songs]
+    // 换了列表，随机队列按新列表重新开始，旧列表的待播/历史不再沿用
+    resetShuffle()
     currentIndex.value = 0
     currentSong.value = songs[0]
     currentTime.value = 0
@@ -213,7 +449,7 @@ export const usePlayerStore = defineStore('player', () => {
     currentSong, playlist, currentIndex, isPlaying, volume, currentTime, duration,
     playMode,     showPlaylist, playModes, nextMode,
     rawLyrics, rawTransLyrics, currentLyricIndex, desktopLyrics, showLyricsPanel, seekTime, favVersion, dlVersion,
-    playSong, togglePlay, playNext, playPrev, randomOtherIndex, addToPlaylist, removeFromPlaylist,
+    playSong, togglePlay, playNext, playPrev, peekNextSong, addToPlaylist, removeFromPlaylist,
     clearPlaylist, setVolume, togglePlayMode, togglePlaylist, closePlaylist, playAll, touchFavVersion, touchDlVersion,
     persistPlayback
   }

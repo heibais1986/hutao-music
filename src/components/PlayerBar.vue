@@ -1320,11 +1320,9 @@ const NEXT_URL_TTL = 5 * 60 * 1000
 const nextUrlCache = { id: null, url: '', directUrl: '', cachedAt: 0 }
 
 function getNextSong() {
-  const list = store.playlist
-  if (!list.length) return null
-  // 随机模式复用 store 的取值逻辑，预取的歌不会是当前这首，否则预取白做
-  if (store.playMode === 'random') return list[store.randomOtherIndex()]
-  return list[(store.currentIndex + 1) % list.length]
+  // 下一首是哪首由 store 统一预览：随机模式下就是洗牌队列的队首，
+  // 预取的歌和实际切到的歌一致（原先预取和切歌各自随机取，几乎永远预取不中）
+  return store.peekNextSong()
 }
 
 // 起播后后台预取下一首：先准备播放地址（供切歌时无网络请求地解析），再把整曲音频缓存为 blob。

@@ -10,7 +10,9 @@ const KEYS = {
   PLAY_LIST: 'musichub_playlist',
   VOLUME: 'musichub_volume',
   // 播放会话：WebView 被系统回收/重载后，据此恢复当前歌曲、索引与进度
-  PLAYBACK_SESSION: 'musichub_playback_session'
+  PLAYBACK_SESSION: 'musichub_playback_session',
+  // 随机播放队列：记录本轮待播/已播顺序，重开后接着上一轮播而不是整轮重来
+  SHUFFLE_STATE: 'musichub_shuffle_state'
 }
 
 // 收藏/最近播放上限
@@ -375,6 +377,34 @@ export function savePlaybackSession(session) {
 export function clearPlaybackSession() {
   try {
     localStorage.removeItem(KEYS.PLAYBACK_SESSION)
+  } catch { /* 存储不可用则忽略 */ }
+}
+
+// ---------- 随机播放队列持久化 ----------
+// 与播放会话分开存：队列可能含上千首歌，而会话每 5 秒随进度落盘一次，
+// 并入会话会让每次进度保存都重新序列化整个队列，所以只在随机模式下切歌时单独写。
+
+// 读取随机播放队列；数据损坏或结构不对（不是 { queue, history } 两个数组）时返回 null，按"没有存档"处理
+export function getShuffleState() {
+  try {
+    const state = JSON.parse(localStorage.getItem(KEYS.SHUFFLE_STATE) || 'null')
+    return Array.isArray(state?.queue) && Array.isArray(state?.history) ? state : null
+  } catch {
+    return null
+  }
+}
+
+// 保存随机播放队列；state 为 { queue, history }，元素是歌曲 key（正常情况下即歌曲 id）
+export function saveShuffleState(state) {
+  try {
+    localStorage.setItem(KEYS.SHUFFLE_STATE, JSON.stringify(state))
+  } catch { /* 存储不可用或超出配额：忽略，重开后按新一轮重新洗牌 */ }
+}
+
+// 清空随机播放队列存档：离开随机模式、替换或清空播放列表时调用
+export function clearShuffleState() {
+  try {
+    localStorage.removeItem(KEYS.SHUFFLE_STATE)
   } catch { /* 存储不可用则忽略 */ }
 }
 

@@ -7,6 +7,7 @@ android {
         applicationId "com.hutao.music"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
+        // 1.7.8：优化随机播放：改为整个播放列表洗牌后逐首播放，一首歌播过后至少隔列表一半的歌才会再出现，也不会太久轮不到；随机模式下"下一首"提前预缓存、切歌更快，"上一首"回到刚才播过的歌；App 重开后接着之前的随机进度继续播
         // 1.7.7：新增桌面歌词：歌词条停靠在播放栏正上方，当前行卡拉OK式扫色并预告下一行，桌面端可切换歌词颜色，手机/App 为紧凑歌词条；开关状态本地记忆
         // 1.7.6：歌词页复古黑胶唱片中心改为显示当前播放歌曲封面（随播放整盘旋转，封面缺失回退通用唱片）；修复桌面端歌词页被侧边栏遮挡、唱片与返回按钮看不见的问题
         // 1.7.5：修复 App 长时间在后台后再按通知栏播放键仍然没反应的问题（网页侧 JS 定时器被冻结导致等不到原生回包；改为不依赖回包的出声路径 + 原生侧播放确认看门狗）
@@ -24,8 +25,8 @@ android {
         // 1.6.2：播放时预缓存下一首歌，切歌直接播放无需缓冲
         // 1.6.1：修复注册接口线上 500；修复暂停后通知栏点播放「响一下就停」
         // 1.6.0：注册登录 + 云端收藏同步 + 收藏歌曲服务器音频副本（源链接失效也能播放/下载）
-        versionCode 47
-        versionName "1.7.7"
+        versionCode 48
+        versionName "1.7.8"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
