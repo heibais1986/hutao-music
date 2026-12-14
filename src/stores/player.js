@@ -62,9 +62,29 @@ export const usePlayerStore = defineStore('player', () => {
   const rawLyrics = ref('')
   const rawTransLyrics = ref('')
   const currentLyricIndex = ref(-1)
-  // 桌面歌词开关持久化：App 用户开启后重启仍保持，不用每次重新打开
-  const desktopLyrics = ref(localStorage.getItem('hutao_dl_on') === '1')
+  // 桌面歌词默认开启：未做过选择（localStorage 无值）时播放即在播放栏上方显示歌词条，
+  // 网页与 App 共用同一开关；用 !== '0' 而非 === '1' 才能让"从未设置过"的老用户/新安装也自动生效。
+  // 手动关闭写入 '0'，但只在当前这首歌内有效：切歌后由下面的 watch 强制恢复默认开。
+  const desktopLyrics = ref(localStorage.getItem('hutao_dl_on') !== '0')
   watch(desktopLyrics, v => localStorage.setItem('hutao_dl_on', v ? '1' : '0'))
+
+  // 切歌后强制重新打开桌面歌词：把"关"降级为仅本首歌有效的临时操作。
+  // 统一监听 currentSong 变化可覆盖 playSong / playNext / playPrev / playAll /
+  // 删除当前歌曲 / 自动播完切下一首等所有入口，新增切歌入口也不会漏。
+  let lastLyricsSongKey = songKey(currentSong.value)
+  watch(currentSong, song => {
+    const key = songKey(song)
+    // 用 songKey（有 id 用 id，无 id 按对象身份）判定是否真换了歌：
+    // 列表增删导致同一首歌对象重建时不应误触发，清空列表置 null 也不算切歌
+    if (!key || key === lastLyricsSongKey) {
+      lastLyricsSongKey = key
+      return
+    }
+    lastLyricsSongKey = key
+    desktopLyrics.value = true
+    // 同步清掉"用户关过"的 '0'，避免切歌后重开 App 又读回关闭状态
+    localStorage.setItem('hutao_dl_on', '1')
+  })
   const showLyricsPanel = ref(false)
   const seekTime = ref(-1)
   // 收藏变更版本号：任意入口（播放条/榜单/歌曲卡）收藏变动后 +1，首页据此刷新"我的喜欢"列表

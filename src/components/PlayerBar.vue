@@ -229,9 +229,9 @@
     <!-- 停靠式桌面歌词：占据播放栏上方原频谱槽位，开启时频谱让位 -->
     <DesktopLyrics />
 
-    <!-- 频谱可视化：根据样式切换波形或环形；桌面歌词开启时让出播放栏上方槽位 -->
+    <!-- 频谱可视化：根据样式切换波形或环形；歌词条实际显示时让出播放栏上方槽位 -->
     <transition name="fade">
-      <div v-if="store.currentSong && showSpectrum && !store.desktopLyrics" class="spectrum-overlay" :class="'style-' + spectrumStyle">
+      <div v-if="store.currentSong && showSpectrum && !lyricsDockVisible" class="spectrum-overlay" :class="'style-' + spectrumStyle">
         <!-- 波形线条频谱 -->
         <AudioVisualizer
           v-if="spectrumStyle === 'waveform'"
@@ -304,6 +304,12 @@ const anim = ref('')
 const dragPercent = ref(0)
 // 播放条LED频谱开关，持久化到 localStorage
 const showSpectrum = ref(localStorage.getItem('playerSpectrum') !== 'off')
+// 歌词条是否真的占据播放栏上方槽位：与 DesktopLyrics 的 visible 条件保持一致，
+// 仅在它显示时让频谱退出，避免面板展开或歌词页出现"歌词与频谱都不显示"的空白。
+// 桌面歌词默认开启后频谱默认让位，用户关闭歌词即可恢复频谱。
+const lyricsDockVisible = computed(() =>
+  store.desktopLyrics && !!store.currentSong &&
+  !store.showPlaylist && !store.showLyricsPanel && !isFullPlayer.value)
 // 播放条频谱颜色，持久化到 localStorage
 const spectrumColor = ref(localStorage.getItem('playerSpectrumColor') || 'rainbow')
 // 播放条频谱样式：waveform=波形线条，circle=环形LED，持久化到 localStorage

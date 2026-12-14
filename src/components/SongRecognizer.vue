@@ -463,7 +463,7 @@ onBeforeUnmount(resumePlayback)
 .rec-btn.primary {
   color: #fff;
   background: var(--gradient-accent);
-  box-shadow: 0 8px 18px rgba(236, 65, 65, 0.26);
+  box-shadow: none; /* 极简版：去掉红色投影，层级改由纯色与细线表达 */
 }
 
 .rec-btn.primary:hover { opacity: 0.9; }

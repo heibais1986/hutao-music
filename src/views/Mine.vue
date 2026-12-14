@@ -352,23 +352,18 @@ async function doDelete(rec) {
   min-height: 220px;
   padding: 36px 44px;
   margin-bottom: 24px;
-  border-radius: 24px;
+  border-radius: var(--radius);
   overflow: hidden;
-  color: #fff;
-  background: linear-gradient(115deg, #2a0d12 0%, #4b121c 46%, #1b1b22 100%);
-  box-shadow: 0 20px 50px rgba(50, 12, 20, 0.26);
+  /* 白底红字版：与首页 Hero 同源，底色走 --bg-card 以自动适配深浅主题 */
+  color: var(--text-primary);
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
   isolation: isolate;
 }
 
+/* 红色径向光晕与深色底互斥，白底版保持隐藏 */
 .mine-hero-glow {
-  position: absolute;
-  width: 420px;
-  height: 420px;
-  right: -100px;
-  top: -180px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 96, 96, 0.4), transparent 66%);
-  z-index: -1;
+  display: none;
 }
 
 .mine-hero-content {
@@ -376,14 +371,15 @@ async function doDelete(rec) {
   z-index: 1;
 }
 
+/* 白底红字版：标题独占红色，眉标/描述/统计走中性灰阶 */
 .mine-kicker {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  color: rgba(255, 255, 255, 0.68);
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  color: var(--text-muted);
   margin-bottom: 12px;
 }
 
@@ -391,20 +387,19 @@ async function doDelete(rec) {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #ff6b6b;
-  box-shadow: 0 0 0 4px rgba(255, 107, 107, 0.16);
+  background: var(--accent);
 }
 
 .mine-title {
-  font-size: clamp(26px, 3vw, 36px);
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
+  font-size: clamp(24px, 2.6vw, 32px);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--accent);
 }
 
 .mine-desc {
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.62);
+  color: var(--text-secondary);
   margin-top: 8px;
 }
 
@@ -422,26 +417,24 @@ async function doDelete(rec) {
   gap: 3px;
 }
 
+/* 统计数字用主文字色而非红色，避免三个大红数字与标题争焦点 */
 .stat-num {
   font-size: 22px;
-  font-weight: 800;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  background: linear-gradient(100deg, #ffd0d0, #ff7b7b 55%, #ffb36b);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: var(--text-primary);
 }
 
 .stat-label {
   font-size: 11px;
-  color: rgba(255, 255, 255, 0.55);
+  color: var(--text-muted);
   letter-spacing: 0.06em;
 }
 
 .stat-divider {
   width: 1px;
   height: 30px;
-  background: rgba(255, 255, 255, 0.16);
+  background: var(--border-color);
 }
 
 /* 右侧唱片：封面旋转，中心红点，呼应首页黑胶造型 */
@@ -454,7 +447,8 @@ async function doDelete(rec) {
   padding: 10px;
   background:
     radial-gradient(circle at 50% 50%, #2a2a32 0 26%, #101014 27% 31%, #1c1c22 32% 40%, #101014 41% 44%, #1c1c22 45% 100%);
-  box-shadow: 0 20px 46px rgba(0, 0, 0, 0.5);
+  /* 白底上黑胶已足够突出，重投影收敛为统一淡阴影 */
+  box-shadow: var(--shadow);
   animation: mine-disc-spin 24s linear infinite;
 }
 
@@ -570,7 +564,7 @@ async function doDelete(rec) {
   background: var(--gradient-accent);
   padding: 6px 14px;
   border-radius: 999px;
-  box-shadow: 0 4px 12px rgba(236, 65, 65, 0.24);
+  box-shadow: none; /* 极简版：去掉红色投影，层级改由纯色与细线表达 */
   transition: opacity 0.2s, transform 0.2s;
   flex-shrink: 0;
   white-space: nowrap;
@@ -823,7 +817,8 @@ async function doDelete(rec) {
   justify-content: center;
   margin-bottom: 16px;
   color: var(--accent);
-  background: radial-gradient(circle at 30% 20%, var(--accent-soft), var(--accent-softer));
+  /* 极简版：空状态图标底改为均匀淡红，去掉径向渐变光感 */
+  background: var(--accent-soft);
 }
 
 .empty-icon {
@@ -855,7 +850,7 @@ async function doDelete(rec) {
   background: var(--gradient-accent);
   padding: 9px 22px;
   border-radius: 999px;
-  box-shadow: 0 6px 16px rgba(236, 65, 65, 0.24);
+  box-shadow: none; /* 极简版：去掉红色投影，层级改由纯色与细线表达 */
   transition: opacity 0.2s, transform 0.2s;
 }
 

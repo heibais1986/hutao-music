@@ -326,28 +326,20 @@ watch(() => store.dlVersion, refreshDownloaded)
   padding-bottom: 8px;
 }
 
-/* ===== 页面头：浅色渐变面板 + 右侧大音符水印 ===== */
+/* ===== 页面头：极简版改为纯色面板 + 细线，去掉渐变与红色光晕 ===== */
 .page-head {
   position: relative;
   padding: 28px 32px;
   margin-bottom: 20px;
-  border-radius: 22px;
+  border-radius: var(--radius);
   border: 1px solid var(--border-color);
-  background: linear-gradient(115deg, var(--bg-card) 0%, var(--bg-card) 52%, var(--accent-softer) 100%);
-  box-shadow: var(--shadow-sm);
+  background: var(--bg-card);
   overflow: hidden;
 }
 
+/* 极简版移除右上角红色径向光晕，只保留内容本身 */
 .page-head::before {
-  content: '';
-  position: absolute;
-  right: -90px;
-  top: -140px;
-  width: 330px;
-  height: 330px;
-  border-radius: 50%;
-  background: radial-gradient(circle, var(--accent-soft), transparent 66%);
-  pointer-events: none;
+  display: none;
 }
 
 .page-head-art {
@@ -365,11 +357,12 @@ watch(() => store.dlVersion, refreshDownloaded)
   position: relative;
 }
 
+/* 白底红字版：页面头标题与三个 Hero 对齐，改用红色 + 600 字重 */
 .page-title {
-  font-size: 36px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
-  line-height: 1.15;
+  font-size: 32px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--accent);
 }
 
 .page-desc {
@@ -542,7 +535,7 @@ watch(() => store.dlVersion, refreshDownloaded)
   background: var(--gradient-accent);
   padding: 7px 16px;
   border-radius: 999px;
-  box-shadow: 0 6px 16px rgba(236, 65, 65, 0.26);
+  box-shadow: none; /* 极简版：去掉红色投影，层级改由纯色与细线表达 */
   transition: opacity 0.2s, transform 0.2s;
   flex-shrink: 0;
   white-space: nowrap;
@@ -614,20 +607,21 @@ watch(() => store.dlVersion, refreshDownloaded)
   font-variant-numeric: tabular-nums;
 }
 
+/* 前三名徽章：极简版改为低饱和纯色，去掉渐变与彩色投影，
+   仍保留金/银/铜的语义区分但不制造视觉噪音 */
 .rank-badge.gold {
-  color: #fff;
-  background: linear-gradient(135deg, #ffc561, #e19a2a);
-  box-shadow: 0 4px 10px rgba(225, 154, 42, 0.32);
+  color: #8a6316;
+  background: #f0d9a8;
 }
 
 .rank-badge.silver {
-  color: #fff;
-  background: linear-gradient(135deg, #cdd7e6, #909db6);
+  color: #5b6472;
+  background: #dfe3ea;
 }
 
 .rank-badge.bronze {
-  color: #fff;
-  background: linear-gradient(135deg, #e5a67d, #bb7446);
+  color: #8a5a3c;
+  background: #e8cdb8;
 }
 
 .col-cover img.row-cover {
@@ -668,15 +662,16 @@ watch(() => store.dlVersion, refreshDownloaded)
   white-space: nowrap;
 }
 
+/* VIP 标：与歌曲行统一为低饱和细线描边，去掉金色渐变实心块 */
 .chart-vip {
   font-size: 10px;
   padding: 1px 5px;
-  border-radius: 5px;
-  background: linear-gradient(135deg, #f7b94a, #e09a2c);
-  color: #fff;
-  font-weight: 800;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--gold);
+  border: 1px solid var(--border-strong);
+  font-weight: 600;
   flex-shrink: 0;
-  letter-spacing: 0.4px;
 }
 
 .action-btn {

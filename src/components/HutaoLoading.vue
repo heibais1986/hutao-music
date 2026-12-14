@@ -32,7 +32,7 @@ defineProps({
   overflow: hidden;
   background: var(--bg-card);
   border: 2px solid var(--accent);
-  box-shadow: 0 0 0 6px var(--accent-softer), 0 10px 28px rgba(236, 65, 65, 0.28);
+  box-shadow: none; /* 极简版：去掉红色投影，层级改由纯色与细线表达 */
   animation: hutao-bounce 1.4s ease-in-out infinite;
 }
 

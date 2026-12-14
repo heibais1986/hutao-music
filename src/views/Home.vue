@@ -372,44 +372,21 @@ watch(() => store.favVersion, async () => {
   min-height: 320px;
   padding: 44px 48px;
   margin-bottom: 40px;
-  border-radius: 26px;
+  border-radius: var(--radius);
   overflow: hidden;
-  color: #fff;
-  background: linear-gradient(115deg, #2a0d12 0%, #4b121c 42%, #1b1b22 100%);
-  box-shadow: 0 24px 60px rgba(50, 12, 20, 0.28);
+  /* 白底红字版：底色走 --bg-card（浅色为纯白、深色自动转深灰），
+     文字全部改用主题变量，深浅主题都能保证可读性 */
+  color: var(--text-primary);
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
   isolation: isolate;
 }
 
-/* 封面模糊底图：叠在渐变之上，让主视觉与实时榜单产生联系 */
-.hero-bg {
-  position: absolute;
-  inset: -40px;
-  background-size: cover;
-  background-position: center;
-  filter: blur(42px) saturate(130%);
-  opacity: 0.28;
-  z-index: -2;
-}
-
-.hero-glow {
-  position: absolute;
-  width: 520px;
-  height: 520px;
-  right: -120px;
-  top: -220px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 96, 96, 0.42), transparent 66%);
-  z-index: -1;
-}
-
-/* 右侧加一层暗角，保证左侧文字对比度稳定 */
+/* 白底上封面模糊纹理会显脏，直接移除，只留纯色底 */
+.hero-bg,
+.hero-glow,
 .hero::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, rgba(20, 8, 12, 0.5) 0%, rgba(20, 8, 12, 0.12) 55%, rgba(20, 8, 12, 0.35) 100%);
-  z-index: -1;
-  pointer-events: none;
+  display: none;
 }
 
 .hero-content {
@@ -418,15 +395,16 @@ watch(() => store.favVersion, async () => {
   max-width: 520px;
 }
 
+/* 白底红字版：眉标/描述用中性灰阶，标题独占红色，形成唯一视觉焦点 */
 .hero-kicker {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.16em;
+  font-weight: 500;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: rgba(255, 255, 255, 0.68);
+  color: var(--text-muted);
   margin-bottom: 18px;
 }
 
@@ -434,30 +412,26 @@ watch(() => store.favVersion, async () => {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #ff6b6b;
-  box-shadow: 0 0 0 4px rgba(255, 107, 107, 0.16);
+  background: var(--accent);
 }
 
 .hero-title {
-  font-size: clamp(30px, 3.2vw, 42px);
-  font-weight: 800;
-  line-height: 1.22;
-  letter-spacing: -0.02em;
-  text-shadow: 0 2px 24px rgba(0, 0, 0, 0.2);
+  font-size: clamp(28px, 3vw, 38px);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--accent);
 }
 
+/* 强调部分用更深的红做同色系区分，不再用渐变或第二种颜色 */
 .hero-title em {
   font-style: normal;
-  background: linear-gradient(100deg, #ffd0d0, #ff7b7b 45%, #ffb36b);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: var(--accent-dark);
 }
 
 .hero-desc {
   font-size: 14px;
   line-height: 1.7;
-  color: rgba(255, 255, 255, 0.65);
+  color: var(--text-secondary);
   margin-top: 14px;
 }
 
@@ -468,19 +442,19 @@ watch(() => store.favVersion, async () => {
   margin-top: 26px;
 }
 
+/* Hero 主按钮：与全局按钮系统统一（纯色实底、小圆角、500 字重），去掉彩色投影 */
 .hero-play {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   height: 44px;
   padding: 0 24px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 500;
   color: #fff;
-  background: var(--gradient-accent);
-  box-shadow: 0 10px 26px rgba(236, 65, 65, 0.4);
-  transition: transform 0.2s var(--ease), box-shadow 0.2s;
+  background: var(--accent);
+  transition: background 0.15s, transform 0.15s var(--ease);
 }
 
 .hero-play svg {
@@ -489,8 +463,8 @@ watch(() => store.favVersion, async () => {
 }
 
 .hero-play:hover:not(:disabled) {
+  background: var(--accent-dark);
   transform: translateY(-1px);
-  box-shadow: 0 14px 32px rgba(236, 65, 65, 0.5);
 }
 
 .hero-play:active:not(:disabled) {
@@ -502,26 +476,26 @@ watch(() => store.favVersion, async () => {
   cursor: default;
 }
 
+/* 白底版次要按钮：由半透明玻璃改为细线描边，hover 才转红 */
 .hero-explore {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 44px;
   padding: 0 20px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   font-size: 14px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.86);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(8px);
-  transition: background 0.2s, color 0.2s, transform 0.2s var(--ease);
+  font-weight: 500;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+  background: transparent;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 
 .hero-explore:hover {
-  background: rgba(255, 255, 255, 0.14);
-  color: #fff;
-  transform: translateY(-1px);
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-softer);
 }
 
 .hero-tags {
@@ -531,13 +505,14 @@ watch(() => store.favVersion, async () => {
   margin-top: 24px;
 }
 
+/* 标签：白底上改用中性细线，避免半透明白边框消失 */
 .hero-tag {
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   padding: 4px 10px;
   border-radius: 999px;
-  color: rgba(255, 255, 255, 0.66);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text-muted);
+  border: 1px solid var(--border-color);
 }
 
 /* 右侧封面堆叠：主封面为唱片造型，三张小封面错落环绕 */
@@ -558,7 +533,8 @@ watch(() => store.favVersion, async () => {
   padding: 12px;
   background:
     radial-gradient(circle at 50% 50%, #2a2a32 0 26%, #101014 27% 31%, #1c1c22 32% 40%, #101014 41% 44%, #1c1c22 45% 100%);
-  box-shadow: 0 26px 60px rgba(0, 0, 0, 0.55);
+  /* 白底上黑色唱片本身已是焦点，重投影收敛为统一的中性淡阴影 */
+  box-shadow: var(--shadow);
   animation: disc-spin 26s linear infinite;
 }
 
@@ -585,12 +561,13 @@ watch(() => store.favVersion, async () => {
   to { transform: rotate(360deg); }
 }
 
+/* 白底版：封面白边会消失，改用底色同色细边 + 中性淡阴影 */
 .hero-cover {
   position: absolute;
-  border-radius: 16px;
+  border-radius: var(--radius);
   overflow: hidden;
-  border: 3px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.45);
+  border: 3px solid var(--bg-card);
+  box-shadow: var(--shadow);
   transition: transform 0.4s var(--ease);
 }
 
@@ -628,12 +605,13 @@ watch(() => store.favVersion, async () => {
 .hero-art:hover .hc-2 { transform: rotate(10deg) translateY(-4px); }
 .hero-art:hover .hc-3 { transform: rotate(-6deg) translateY(-3px); }
 
+/* 白底版：装饰音符改用中性边框色，保持极淡的存在感 */
 .hero-note {
   position: absolute;
   right: 6px;
   top: 2px;
   font-size: 26px;
-  color: rgba(255, 255, 255, 0.16);
+  color: var(--border-strong);
 }
 
 /* ===== 榜单卡片 ===== */
@@ -939,7 +917,7 @@ watch(() => store.favVersion, async () => {
   background: var(--gradient-accent);
   padding: 6px 14px;
   border-radius: 999px;
-  box-shadow: 0 4px 12px rgba(236, 65, 65, 0.24);
+  box-shadow: none; /* 极简版：去掉红色投影，层级改由纯色与细线表达 */
   transition: opacity 0.2s, transform 0.2s;
   flex-shrink: 0;
   white-space: nowrap;
@@ -978,7 +956,8 @@ watch(() => store.favVersion, async () => {
   justify-content: center;
   margin-bottom: 16px;
   color: var(--accent);
-  background: radial-gradient(circle at 30% 20%, var(--accent-soft), var(--accent-softer));
+  /* 极简版：空状态图标底改为均匀淡红，去掉径向渐变光感 */
+  background: var(--accent-soft);
 }
 
 .empty-icon {
@@ -1011,7 +990,7 @@ watch(() => store.favVersion, async () => {
   background: var(--gradient-accent);
   padding: 9px 22px;
   border-radius: 999px;
-  box-shadow: 0 6px 16px rgba(236, 65, 65, 0.24);
+  box-shadow: none; /* 极简版：去掉红色投影，层级改由纯色与细线表达 */
   transition: opacity 0.2s, transform 0.2s;
 }
 

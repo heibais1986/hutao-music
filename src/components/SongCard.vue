@@ -152,27 +152,27 @@ async function onDownload() {
 </script>
 
 <style scoped>
-/* 云端副本徽标：与平台标签同排，提示该收藏已不依赖第三方直链 */
+/* 云端副本徽标：极简版由亮蓝实心改为中性灰细线描边，避免列表里出现第三种强调色 */
 .cloud-badge {
   flex-shrink: 0;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   font-size: 10px;
   line-height: 1.5;
-  color: #38bdf8;
-  background: rgba(56, 189, 248, .14);
-  border: 1px solid rgba(56, 189, 248, .28);
+  color: var(--text-muted);
+  border: 1px solid var(--border-color);
 }
 
-/* 歌曲行：左侧排名/封面 + 中部信息 + 右侧时长/操作，hover 时整行浅色底 */
+/* 歌曲行：左侧排名/封面 + 中部信息 + 右侧时长/操作，hover 时整行浅色底。
+   圆角统一到 --radius-sm，与全站 4 级圆角体系保持一致 */
 .song-card {
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 8px 10px;
-  border-radius: 12px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: background 0.2s;
+  transition: background 0.15s;
 }
 
 .song-card:hover { background: var(--bg-hover); }
@@ -183,23 +183,24 @@ async function onDownload() {
   flex-shrink: 0;
 }
 
+/* 排名数字：字重降到 600，前三名用红色点缀即可，无需粗体叠加 */
 .rank-num {
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 600;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .rank-num.top-three { color: var(--accent); }
 
+/* 封面：去掉投影，小圆角 + 中性占位底色，让列表更干净 */
 .cover {
   width: 46px;
   height: 46px;
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
   object-fit: cover;
   flex-shrink: 0;
   background: var(--bg-hover);
-  box-shadow: 0 2px 8px rgba(20, 20, 35, 0.1);
 }
 
 .info {
@@ -214,9 +215,10 @@ async function onDownload() {
   min-width: 0;
 }
 
+/* 歌名：字重 500，与 12px 歌手行靠字号/颜色区分，不靠加粗堆叠 */
 .title {
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 500;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -231,15 +233,16 @@ async function onDownload() {
   font-weight: 600;
 }
 
+/* VIP 标：极简版去掉金色渐变实心块，改为低饱和细线描边 */
 .vip-badge {
   font-size: 10px;
   padding: 1px 5px;
-  border-radius: 5px;
-  background: linear-gradient(135deg, #f7b94a, #e09a2c);
-  color: white;
-  font-weight: 800;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--gold);
+  border: 1px solid var(--border-strong);
+  font-weight: 600;
   flex-shrink: 0;
-  letter-spacing: 0.4px;
 }
 
 .artist {

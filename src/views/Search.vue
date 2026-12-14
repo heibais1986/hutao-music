@@ -315,28 +315,20 @@ onMounted(() => {
   padding-bottom: 8px;
 }
 
-/* ===== 顶部搜索区：渐变面板 + 悬浮搜索框 ===== */
+/* ===== 顶部搜索区：极简版改为纯色面板 + 细线，视觉重心交给搜索框本身 ===== */
 .search-hero {
   position: relative;
   padding: 30px 32px 22px;
   margin-bottom: 26px;
-  border-radius: 24px;
+  border-radius: var(--radius);
   border: 1px solid var(--border-color);
-  background: linear-gradient(115deg, var(--bg-card) 0%, var(--bg-card) 50%, var(--accent-softer) 100%);
-  box-shadow: var(--shadow-sm);
+  background: var(--bg-card);
   overflow: hidden;
 }
 
+/* 极简版移除红色径向光晕，避免与搜索框争夺注意力 */
 .search-hero::after {
-  content: '';
-  position: absolute;
-  right: -70px;
-  top: -130px;
-  width: 320px;
-  height: 320px;
-  border-radius: 50%;
-  background: radial-gradient(circle, var(--accent-soft), transparent 66%);
-  pointer-events: none;
+  display: none;
 }
 
 .search-hero-copy {
@@ -344,11 +336,12 @@ onMounted(() => {
   z-index: 1;
 }
 
+/* 白底红字版：页面头标题与三个 Hero 对齐，改用红色 + 600 字重 */
 .page-title {
-  font-size: 34px;
-  font-weight: 800;
-  letter-spacing: -0.03em;
-  line-height: 1.15;
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--accent);
 }
 
 .page-desc {
@@ -411,7 +404,7 @@ onMounted(() => {
   font-weight: 700;
   color: #fff;
   background: var(--gradient-accent);
-  box-shadow: 0 6px 16px rgba(236, 65, 65, 0.26);
+  box-shadow: none; /* 极简版：去掉红色投影，层级改由纯色与细线表达 */
   transition: opacity 0.2s, transform 0.2s;
   flex-shrink: 0;
 }
@@ -512,9 +505,10 @@ onMounted(() => {
   --pf-color: #10b981;
 }
 
+/* 平台筛选激活态：极简版改为纯色实底，去掉绿色渐变 */
 .hutao-search.active {
-  background: linear-gradient(135deg, #10b981 0%, #059669 100%);
-  color: white;
+  background: #10b981;
+  color: #fff;
   border-color: transparent;
 }
 
@@ -619,7 +613,8 @@ onMounted(() => {
   justify-content: center;
   margin-bottom: 18px;
   color: var(--accent);
-  background: radial-gradient(circle at 30% 20%, var(--accent-soft), var(--accent-softer));
+  /* 极简版：空状态图标底改为均匀淡红，去掉径向渐变光感 */
+  background: var(--accent-soft);
 }
 
 .start-icon svg {
@@ -664,7 +659,7 @@ onMounted(() => {
   background: var(--gradient-accent);
   padding: 7px 15px;
   border-radius: 999px;
-  box-shadow: 0 6px 16px rgba(236, 65, 65, 0.24);
+  box-shadow: none; /* 极简版：去掉红色投影，层级改由纯色与细线表达 */
   transition: opacity 0.2s, transform 0.2s;
   flex-shrink: 0;
   white-space: nowrap;

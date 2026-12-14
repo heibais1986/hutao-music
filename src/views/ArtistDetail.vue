@@ -134,30 +134,19 @@ function playAll() {
   position: relative;
   min-height: 260px;
   margin-bottom: 34px;
-  border-radius: 24px;
+  border-radius: var(--radius);
   overflow: hidden;
-  color: #fff;
-  background: linear-gradient(115deg, #241016 0%, #421620 48%, #17171d 100%);
-  box-shadow: 0 22px 52px rgba(40, 12, 20, 0.26);
+  /* 白底红字版：三个 Hero 统一走 --bg-card + 细线，深色主题自动转深灰底 */
+  color: var(--text-primary);
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
   isolation: isolate;
 }
 
-.artist-hero-bg {
-  position: absolute;
-  inset: -40px;
-  background-size: cover;
-  background-position: center;
-  filter: blur(40px) saturate(130%);
-  opacity: 0.34;
-  z-index: -2;
-}
-
+/* 白底上模糊封面纹理与暗角都会显脏，一并移除 */
+.artist-hero-bg,
 .artist-hero::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, rgba(16, 8, 12, 0.72) 0%, rgba(16, 8, 12, 0.25) 60%, rgba(16, 8, 12, 0.5) 100%);
-  z-index: -1;
+  display: none;
 }
 
 .artist-hero-inner {
@@ -167,14 +156,14 @@ function playAll() {
   padding: 40px 44px;
 }
 
+/* 头像外圈：白底上改用中性细线色，避免半透明白环不可见 */
 .avatar-ring {
   width: 148px;
   height: 148px;
-  padding: 5px;
+  padding: 4px;
   border-radius: 50%;
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.06));
+  background: var(--border-color);
   flex-shrink: 0;
-  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.4);
 }
 
 .artist-avatar {
@@ -189,41 +178,43 @@ function playAll() {
   min-width: 0;
 }
 
+/* 白底红字版：歌手名独占红色，其余信息用中性灰阶 */
 .hero-kicker {
   display: block;
   font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.18em;
-  color: rgba(255, 255, 255, 0.6);
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  color: var(--text-muted);
   margin-bottom: 10px;
 }
 
 .artist-name {
   font-size: clamp(28px, 3.4vw, 42px);
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  line-height: 1.15;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--accent);
 }
 
 .artist-sub {
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.62);
+  color: var(--text-secondary);
   margin-top: 10px;
 }
 
+/* 播放全部按钮：与全局按钮系统统一为小圆角 + 500 字重 */
 .hero-play-all {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 42px;
+  height: 44px;
   padding: 0 24px;
   margin-top: 22px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 500;
   color: #fff;
   background: var(--gradient-accent);
-  box-shadow: 0 10px 26px rgba(236, 65, 65, 0.38);
+  box-shadow: none; /* 极简版：去掉红色投影，层级改由纯色与细线表达 */
   transition: transform 0.2s var(--ease), box-shadow 0.2s;
 }
 
@@ -234,7 +225,7 @@ function playAll() {
 
 .hero-play-all:hover {
   transform: translateY(-1px);
-  box-shadow: 0 14px 30px rgba(236, 65, 65, 0.46);
+  box-shadow: none; /* 极简版：去掉红色投影，层级改由纯色与细线表达 */
 }
 
 .hero-play-all:active {
@@ -311,16 +302,16 @@ function playAll() {
   white-space: nowrap;
 }
 
-/* VIP 付费歌曲徽标 */
+/* VIP 付费歌曲徽标：极简版改为低饱和细线描边，去掉金色渐变 */
 .vip-badge {
   font-size: 10px;
   padding: 1px 5px;
-  border-radius: 5px;
-  background: linear-gradient(135deg, #f7b94a, #e09a2c);
-  color: white;
-  font-weight: 800;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--gold);
+  border: 1px solid var(--border-strong);
+  font-weight: 600;
   flex-shrink: 0;
-  letter-spacing: 0.4px;
 }
 
 .song-album {

@@ -191,13 +191,12 @@ onMounted(() => {
   color: var(--text-muted);
 }
 
-/* 免责声明弹窗 */
+/* 免责声明弹窗：极简版去掉背景模糊，纯遮罩 + 细线弹窗 */
 .dialog-mask {
   position: fixed;
   inset: 0;
   z-index: 300;
   background: var(--overlay);
-  backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -210,7 +209,7 @@ onMounted(() => {
   max-height: 85vh;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 20px;
+  border-radius: var(--radius);
   box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
@@ -309,12 +308,13 @@ onMounted(() => {
   border-top: 1px solid var(--border-color);
 }
 
+/* 弹窗按钮：圆角与字重向全局按钮系统对齐，去掉 700 粗体与胶囊造型 */
 .dialog-btn {
   padding: 10px 24px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   font-size: 14px;
-  font-weight: 700;
-  transition: opacity 0.2s, background 0.2s, transform 0.2s;
+  font-weight: 500;
+  transition: opacity 0.15s, background 0.15s, transform 0.15s;
 }
 
 .dialog-btn:active {
@@ -330,14 +330,14 @@ onMounted(() => {
   background: var(--bg-hover);
 }
 
+/* 弹窗主按钮：纯色实底，去掉彩色投影；hover 仅加深颜色 */
 .dialog-btn.primary {
   color: #fff;
-  background: var(--gradient-accent);
-  box-shadow: 0 8px 18px rgba(236, 65, 65, 0.26);
+  background: var(--accent);
 }
 
 .dialog-btn.primary:hover {
-  opacity: 0.9;
+  background: var(--accent-dark);
 }
 
 @media (max-width: 1023px) {

@@ -6,8 +6,8 @@
     <div v-if="visible" class="dl-dock" :class="{ compact: isCompact }" :style="{ '--dl-color': lyricColor }">
       <div class="dl-scrim"></div>
       <div class="dl-lines">
-        <!-- :key 让换行时重建节点，触发入场动画，歌词切换有可感知的反馈 -->
-        <div class="dl-current" :key="store.currentLyricIndex">
+        <!-- :key 含歌曲 id，换行或切歌时都重建节点，触发入场动画，歌词切换有可感知的反馈 -->
+        <div class="dl-current" :class="{ 'no-lyrics': !hasLyrics }" :key="(store.currentSong?.id || '') + '-' + store.currentLyricIndex">
           <span class="dl-base">{{ currentLine }}</span>
           <span class="dl-fill" aria-hidden="true"
             :style="{ clipPath: `inset(-30% ${100 - lineProgress}% -30% 0)` }">{{ currentLine }}</span>
@@ -32,17 +32,22 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { usePlayerStore } from '../stores/player'
 import { getDesktopLyricsColor, setDesktopLyricsColor } from '../utils/storage'
+// 用 Capacitor 原生平台判定（而非音乐控制插件是否存在）识别 App，插件未注册时也能命中
+import { isNativeApp } from '../utils/localMusic'
 
 const store = usePlayerStore()
+const route = useRoute()
 const showColorPicker = ref(false)
 const lyricColor = ref(getDesktopLyricsColor())
 
-// 手机宽度（含 App 迷你播放条）用紧凑歌词条，桌面/平板用宽幅歌词带
+// 手机宽度（含 App 迷你播放条）用紧凑歌词条，桌面/平板用宽幅歌词带；
+// App 直接按原生平台判定，避免某些 WebView 的媒体查询宽度不稳定导致歌词带过宽
 const mq = window.matchMedia('(max-width: 767px)')
-const isCompact = ref(mq.matches)
-function onMqChange(e) { isCompact.value = e.matches }
+const isCompact = ref(mq.matches || isNativeApp())
+function onMqChange(e) { isCompact.value = e.matches || isNativeApp() }
 onMounted(() => mq.addEventListener('change', onMqChange))
 onUnmounted(() => mq.removeEventListener('change', onMqChange))
 
@@ -63,16 +68,24 @@ const parsedLyrics = computed(() => {
   return result.sort((a, b) => a.time - b.time)
 })
 
-// 播放列表/歌词面板展开时它们也占据播放栏上方空间，歌词条让位避免叠在一起
+// 歌词页（手机全屏播放器）本身已有完整歌词，避免再叠一条歌词带
+const isFullPlayer = computed(() => route.path === '/lyrics')
+const hasLyrics = computed(() => parsedLyrics.value.length > 0)
+
+// 每次播放都显示：去掉"必须有歌词"的限制，歌词加载中/纯音乐/接口失败时用歌名占位。
+// 播放列表/歌词面板展开时它们也占据播放栏上方空间，歌词条让位避免叠在一起。
 const visible = computed(() =>
-  store.desktopLyrics && !!store.currentSong && parsedLyrics.value.length > 0 &&
-  !store.showPlaylist && !store.showLyricsPanel)
+  store.desktopLyrics && !!store.currentSong &&
+  !store.showPlaylist && !store.showLyricsPanel && !isFullPlayer.value)
 
 const currentLine = computed(() => {
   const idx = store.currentLyricIndex
   if (idx >= 0 && idx < parsedLyrics.value.length) return parsedLyrics.value[idx].text
   if (parsedLyrics.value.length > 0) return parsedLyrics.value[0].text
-  return '...'
+  // 无歌词时用「歌名 - 歌手」占位，保证每次播放歌词条都有内容；
+  // 同时由 .no-lyrics 关闭卡拉OK扫色，避免占位文字被当成正在唱的歌词
+  const song = store.currentSong
+  return song ? (song.artist ? `${song.title} - ${song.artist}` : song.title) : '...'
 })
 
 const nextLine = computed(() => {
@@ -167,6 +180,11 @@ function selectColor(c) {
   text-overflow: ellipsis;
 }
 
+/* 无歌词占位（歌词加载中/纯音乐）：次级文字色 + 常规字重，且不做卡拉OK扫色 */
+.no-lyrics { font-size: clamp(16px, 1.8vw, 22px); font-weight: 600; }
+.no-lyrics .dl-base { color: var(--text-secondary); }
+.no-lyrics .dl-fill { display: none; }
+
 @keyframes dl-line-in {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
@@ -235,6 +253,8 @@ function selectColor(c) {
 }
 .compact .dl-lines { padding: 0 42px 0 16px; }
 .compact .dl-current { font-size: 15px; font-weight: 700; line-height: 1.3; }
+/* 手机/App 无歌词占位同样降字重，避免与真正歌词行混淆 */
+.compact .dl-current.no-lyrics { font-weight: 500; }
 .compact .dl-fill { filter: none; }
 .compact .dl-next { margin-top: 1px; font-size: 11px; opacity: 0.65; }
 /* 触屏没有 hover：关闭键常显，颜色选择收起 */

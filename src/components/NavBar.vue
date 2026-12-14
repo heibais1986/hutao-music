@@ -200,7 +200,8 @@ function hideImg(e) {
   width: var(--sidebar-width);
   z-index: 120;
   display: flex;
-  padding: 22px 14px calc(var(--player-height) + 16px);
+  /* 侧栏内边距对齐 8pt 网格 */
+  padding: 24px 16px calc(var(--player-height) + 16px);
   background: var(--bg-secondary);
   border-right: 1px solid var(--border-color);
 }
@@ -221,30 +222,29 @@ function hideImg(e) {
   flex-shrink: 0;
 }
 
-/* 网易云标志性元素：红色渐变圆角方块内嵌白色音符 */
+/* 品牌标识：极简版改为纯色实底 + 小圆角，去掉渐变与彩色投影，只留一个红色视觉锚点 */
 .logo-icon {
-  width: 40px;
-  height: 40px;
+  width: 36px;
+  height: 36px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  background: var(--gradient-accent);
+  background: var(--accent);
   color: #fff;
-  font-size: 22px;
+  font-size: 20px;
   line-height: 1;
-  border-radius: 12px;
-  box-shadow: 0 6px 16px rgba(236, 65, 65, 0.32);
+  border-radius: var(--radius-sm);
 }
 
 .logo-text {
   display: flex;
   flex-direction: column;
-  font-size: 19px;
-  font-weight: 800;
-  letter-spacing: 0.5px;
+  font-size: 17px;
+  /* 字重由 800 降到 600，靠字号而非加粗建立层级 */
+  font-weight: 600;
   color: var(--text-primary);
-  line-height: 1.15;
+  line-height: 1.2;
 }
 
 .logo-sub {
@@ -261,7 +261,8 @@ function hideImg(e) {
   gap: 9px;
   height: 40px;
   padding: 0 12px;
-  border-radius: 12px;
+  /* 圆角统一到 --radius-sm，避免侧栏里多种半径混用 */
+  border-radius: var(--radius-sm);
   background: var(--bg-soft);
   border: 1px solid var(--border-color);
   font-size: 13px;
@@ -471,23 +472,26 @@ function hideImg(e) {
   margin-top: 2px;
 }
 
-/* 下载卡：渐变实底，侧栏底部唯一强行动按钮 */
+/* 下载卡：极简版改为细线描边的次级入口，红色只留给图标，
+   避免侧栏底部出现大面积红色块抢走首页内容的视觉焦点 */
 .download-card {
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--gradient-accent);
-  color: #fff;
-  box-shadow: 0 8px 20px rgba(236, 65, 65, 0.26);
-  transition: transform 0.2s var(--ease), box-shadow 0.2s;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  transition: border-color 0.15s, color 0.15s;
 }
 
 .download-card:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 12px 26px rgba(236, 65, 65, 0.34);
+  border-color: var(--accent);
+  color: var(--accent);
 }
+
+.download-card svg { color: var(--accent); }
 
 .download-card svg {
   width: 18px;
@@ -557,8 +561,8 @@ function hideImg(e) {
     width: auto;
     height: var(--nav-height);
     padding: 0 22px;
-    background: color-mix(in srgb, var(--bg-secondary) 88%, transparent);
-    backdrop-filter: blur(24px) saturate(150%);
+    /* 顶栏改为实色底 + 细线，去掉玻璃模糊与饱和度增强，与极简风一致 */
+    background: var(--bg-secondary);
     border-right: none;
     border-bottom: 1px solid var(--border-color);
   }

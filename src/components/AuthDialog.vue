@@ -235,7 +235,7 @@ async function submit() {
   font-size: 14px;
   font-weight: 700;
   background: var(--gradient-accent);
-  box-shadow: 0 8px 18px rgba(236, 65, 65, 0.26);
+  box-shadow: none; /* 极简版：去掉红色投影，层级改由纯色与细线表达 */
   transition: opacity 0.2s;
 }
 

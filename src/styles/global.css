@@ -9,87 +9,91 @@
    深色主题通过 <html data-theme="dark"> 触发（由主题 store 设置，
    优先用用户手动选择，持久化到 localStorage；未选择时首次加载用系统偏好）。
    手动切换比 prefers-color-scheme 可靠：Capacitor 安卓 WebView 对系统
-   media query 支持不稳定（此前浅色在 APK 里不生效即因此）。 */
+   media query 支持不稳定（此前浅色在 APK 里不生效即因此）。
 
-/* 浅色主题（默认）：网易云「暖白背景 + 红黑对比 + 轻玻璃质感」 */
+   极简版设计 DNA：纯色底 + 细线分割 + 单一红点缀。
+   去掉原先的渐变、彩色光晕、玻璃质感与多层阴影，红色只用于
+   激活态、主按钮、播放进度等"有意图"的位置，其余全部交给灰阶。 */
+
+/* 浅色主题（默认）：近白背景 + 黑灰文字 + 红色点缀 */
 :root {
   color-scheme: light; /* 原生滚动条/输入控件走浅色渲染，与主题一致 */
-  --bg-primary: #f6f6f8;
+  --bg-primary: #ffffff;
   --bg-secondary: #ffffff;
   --bg-card: #ffffff;
-  --bg-hover: #f1f1f4;
-  --bg-soft: #fafafc;
-  --text-primary: #17171b;
-  --text-secondary: #5c5c66;
-  --text-muted: #9696a1;
-  /* 主色调：网易云标志性红色（现代版 #EC4141），全站按钮/高亮/激活态统一引用 */
+  --bg-hover: #f5f5f7;
+  --bg-soft: #fafafa;
+  --text-primary: #1a1a1a;
+  --text-secondary: #666666;
+  --text-muted: #999999;
+  /* 主色调：网易云红 #EC4141，全站统一引用；只做点缀，不做大面积铺色 */
   --accent: #ec4141;
-  --accent-light: #f65a5a;
-  --accent-dark: #cf2f2f;
-  --accent-soft: rgba(236, 65, 65, 0.1);
-  --accent-softer: rgba(236, 65, 65, 0.06);
-  --gold: #e3a13a;
+  --accent-light: #f55656;
+  --accent-dark: #d33535;
+  --accent-soft: rgba(236, 65, 65, 0.10);
+  --accent-softer: rgba(236, 65, 65, 0.05);
+  --gold: #c9973f;
   --green: #10b981;
-  --border-color: #ececf0;
-  --border-strong: #dedee5;
-  --shadow-sm: 0 1px 2px rgba(20, 20, 35, 0.04), 0 2px 8px rgba(20, 20, 35, 0.04);
-  --shadow: 0 10px 32px rgba(20, 20, 35, 0.08);
-  --shadow-lg: 0 22px 56px rgba(20, 20, 35, 0.14);
-  --radius: 18px;
-  --radius-sm: 12px;
-  --radius-xs: 8px;
+  --border-color: #ececec;
+  --border-strong: #dcdcdc;
+  /* 阴影只保留一层极淡的，用于弹窗/浮层；卡片一律用 1px 细线 */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.03);
+  --shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+  --shadow-lg: 0 12px 40px rgba(0, 0, 0, 0.12);
+  /* 圆角收敛为 4 级，避免 18/12/8 混用造成的视觉不齐 */
+  --radius: 12px;
+  --radius-sm: 8px;
+  --radius-xs: 4px;
   --radius-pill: 999px;
   /* 桌面左侧固定侧边栏宽度；平板/手机在媒体查询里改为 0 */
-  --sidebar-width: 248px;
-  --nav-height: 64px;
-  --player-height: 86px;
+  --sidebar-width: 220px;
+  --nav-height: 60px;
+  --player-height: 80px;
   /* 底部 TabBar 高度：桌面/平板无 TabBar 为 0，手机端在媒体查询里赋值 */
   --tabbar-height: 0px;
   /* 内容区最大宽度：超宽屏下保持阅读舒适 */
-  --content-max: 1280px;
+  --content-max: 1200px;
   /* 统一缓动，所有 hover / 展开动画尽量复用，观感更一致 */
-  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease: cubic-bezier(0.2, 0, 0, 1);
   /* 弹窗遮罩：深浅主题取值不同 */
-  --overlay: rgba(14, 14, 20, 0.45);
-  /* 网易云式红色渐变，用于播放键、主按钮、封面光晕 */
-  --gradient-accent: linear-gradient(135deg, #ff6565 0%, #ec4141 55%, #cf2f2f 100%);
+  --overlay: rgba(0, 0, 0, 0.4);
+  /* 兼容既有组件引用：变量名保留但改为纯色实底，全站主按钮/播放键统一去渐变 */
+  --gradient-accent: #ec4141;
   --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
 }
 
-/* 深色主题：网易云暗黑模式，仿网易云暗色观感 */
+/* 深色主题：中性深灰，不用纯黑，避免与红色产生过强对比 */
 :root[data-theme="dark"] {
   color-scheme: dark; /* 原生滚动条/输入控件走深色渲染，与主题一致 */
-  --bg-primary: #0e0e11;
-  --bg-secondary: #16161a;
-  --bg-card: #1c1c22;
-  --bg-hover: #26262d;
-  --bg-soft: #191920;
-  --text-primary: #f2f2f5;
-  --text-secondary: #9a9aa5;
-  --text-muted: #5f5f6a;
+  --bg-primary: #111113;
+  --bg-secondary: #161618;
+  --bg-card: #1a1a1d;
+  --bg-hover: #242427;
+  --bg-soft: #1c1c1f;
+  --text-primary: #f2f2f3;
+  --text-secondary: #9a9a9e;
+  --text-muted: #6b6b70;
   --accent: #ec4141;
-  --accent-light: #ff6b6b;
-  --accent-dark: #cf3030;
-  --accent-soft: rgba(236, 65, 65, 0.16);
-  --accent-softer: rgba(236, 65, 65, 0.08);
-  --gold: #f0b552;
-  --border-color: #26262d;
-  --border-strong: #33333c;
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
-  --shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
-  --shadow-lg: 0 26px 64px rgba(0, 0, 0, 0.6);
-  --overlay: rgba(0, 0, 0, 0.66);
+  --accent-light: #f55656;
+  --accent-dark: #d33535;
+  --accent-soft: rgba(236, 65, 65, 0.14);
+  --accent-softer: rgba(236, 65, 65, 0.07);
+  --gold: #d0a85a;
+  --border-color: #2a2a2e;
+  --border-strong: #3a3a40;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.2);
+  --shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 12px 40px rgba(0, 0, 0, 0.55);
+  --overlay: rgba(0, 0, 0, 0.7);
+  /* 深色主题同样使用纯色红，避免渐变带来的廉价感 */
+  --gradient-accent: #ec4141;
 }
 
 html, body {
   height: 100%;
   font-family: var(--font-sans);
+  /* 极简风：纯色底，移除原先顶部两团红/橙光晕 */
   background-color: var(--bg-primary);
-  /* 顶部两团极淡的品牌色光晕，避免大面积纯色显得单调 */
-  background-image:
-    radial-gradient(900px 420px at 78% -8%, rgba(236, 65, 65, 0.07), transparent 62%),
-    radial-gradient(720px 360px at 6% 2%, rgba(255, 176, 92, 0.05), transparent 60%);
-  background-attachment: fixed;
   color: var(--text-primary);
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
@@ -121,12 +125,13 @@ button {
   font-family: inherit;
 }
 
+/* 无障碍：统一焦点环，极简风用 2px 实线而非发光 */
 button:focus-visible,
 a:focus-visible,
 input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
 }
 
 input {
@@ -145,23 +150,20 @@ img {
   display: block;
 }
 
+/* 滚动条细线化，减少存在感 */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
   background: var(--border-strong);
-  border-radius: 4px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
+  border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
-  background-clip: padding-box;
-  border: 2px solid transparent;
 }
 
 /* ===== 应用骨架：桌面为「左侧边栏 + 右侧内容」，平板/手机为单列 ===== */
@@ -181,25 +183,29 @@ img {
   margin-left: var(--sidebar-width);
 }
 
+/* 间距统一到 8pt 网格：32 / 32 / 24 */
 .page-container {
   flex: 1;
   width: 100%;
   max-width: var(--content-max);
   margin: 0 auto;
-  padding: 34px 36px 26px;
+  padding: 32px 32px 24px;
 }
 
-/* ===== 通用排版 / 组件 ===== */
+/* ===== 通用排版 / 组件 =====
+   排版层级收敛为 3 级：标题 20px/600、正文 14px、辅助 12px。
+   去掉 800 字重与负字距，靠字号与颜色区分层级，而不是靠"加粗"。 */
 .section-title {
-  font-size: 26px;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  margin-bottom: 20px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.4;
+  margin-bottom: 16px;
   color: var(--text-primary);
 }
 
 .section-subtitle {
-  font-size: 14px;
+  font-size: 13px;
+  line-height: 1.6;
   color: var(--text-secondary);
   margin-bottom: 24px;
 }
@@ -210,22 +216,22 @@ img {
   align-items: flex-end;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 
 .section-head .section-title {
   margin-bottom: 0;
 }
 
-/* 标题上方的小号英文标签，增加版式层次（网易云歌单页的常见做法） */
+/* 小号英文标签：由醒目红改为低调灰，只做版式呼吸，不抢视觉焦点 */
 .eyebrow {
   display: block;
   font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.16em;
+  font-weight: 500;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--accent);
-  margin-bottom: 7px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
 }
 
 .section-link {
@@ -233,11 +239,11 @@ img {
   align-items: center;
   gap: 4px;
   font-size: 13px;
-  font-weight: 600;
-  color: var(--text-muted);
-  padding: 6px 10px;
-  border-radius: var(--radius-pill);
-  transition: color 0.2s, background 0.2s;
+  font-weight: 400;
+  color: var(--text-secondary);
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  transition: color 0.15s, background 0.15s;
 }
 
 .section-link:hover {
@@ -245,33 +251,37 @@ img {
   background: var(--accent-softer);
 }
 
+/* 卡片：细线描边代替阴影堆叠，hover 只变边框色 */
 .card {
   background: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: var(--radius);
-  box-shadow: var(--shadow-sm);
+  transition: border-color 0.15s;
 }
 
-/* 主按钮：网易云红渐变胶囊 */
+.card:hover {
+  border-color: var(--border-strong);
+}
+
+/* 主按钮：44px 最小触控高度 + 纯色实底，无渐变、无彩色投影 */
 .btn-primary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  height: 42px;
-  padding: 0 22px;
-  border-radius: var(--radius-pill);
+  height: 44px;
+  padding: 0 24px;
+  border-radius: var(--radius-sm);
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 500;
   color: #fff;
-  background: var(--gradient-accent);
-  box-shadow: 0 8px 20px rgba(236, 65, 65, 0.28);
-  transition: transform 0.2s var(--ease), box-shadow 0.2s var(--ease), opacity 0.2s;
+  background: var(--accent);
+  transition: background 0.15s, transform 0.15s var(--ease);
 }
 
 .btn-primary:hover {
+  background: var(--accent-dark);
   transform: translateY(-1px);
-  box-shadow: 0 12px 26px rgba(236, 65, 65, 0.36);
 }
 
 .btn-primary:active {
@@ -279,33 +289,32 @@ img {
 }
 
 .btn-primary:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
   transform: none;
-  box-shadow: none;
 }
 
+/* 次要按钮：描边式，与主按钮形成清晰层级 */
 .btn-ghost {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 42px;
+  height: 44px;
   padding: 0 20px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 400;
   color: var(--text-secondary);
-  background: var(--bg-card);
+  background: transparent;
   border: 1px solid var(--border-color);
-  transition: color 0.2s, border-color 0.2s, background 0.2s, transform 0.2s var(--ease);
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
 }
 
 .btn-ghost:hover {
-  color: var(--accent);
-  border-color: var(--accent-soft);
-  background: var(--accent-softer);
-  transform: translateY(-1px);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
 }
 
 .card-grid {
@@ -321,14 +330,14 @@ img {
 
 /* 统一页面切换动画：轻微上浮 + 淡入，比纯淡入更有层次 */
 .fade-enter-active {
-  transition: opacity 0.28s ease, transform 0.28s var(--ease);
+  transition: opacity 0.24s ease, transform 0.24s var(--ease);
 }
 .fade-leave-active {
   transition: opacity 0.16s ease;
 }
 .fade-enter-from {
   opacity: 0;
-  transform: translateY(10px);
+  transform: translateY(8px);
 }
 .fade-leave-to {
   opacity: 0;
@@ -427,11 +436,11 @@ img {
 @media (max-width: 1023px) {
   :root {
     --sidebar-width: 0px;
-    --nav-height: 64px;
+    --nav-height: 60px;
   }
 
   .page-container {
-    padding: calc(var(--nav-height) + 26px) 24px 24px;
+    padding: calc(var(--nav-height) + 24px) 24px 24px;
   }
 }
 
@@ -443,31 +452,31 @@ img {
     --player-height: 64px;
     /* TabBar 高度含 iPhone 底部安全区，避免 Home 指示条遮挡 */
     --tabbar-height: calc(58px + env(safe-area-inset-bottom, 0px));
-    --radius: 16px;
+    --radius: 10px;
     --content-max: 100%;
   }
 
   .page-container {
-    padding: calc(var(--nav-height) + 14px) 14px 14px;
+    padding: calc(var(--nav-height) + 16px) 16px 16px;
   }
 
   .section-title {
-    font-size: 20px;
-    margin-bottom: 16px;
+    font-size: 18px;
+    margin-bottom: 12px;
   }
 
   .section-subtitle {
-    font-size: 13px;
+    font-size: 12px;
     margin-bottom: 16px;
   }
 
   .section-head {
-    margin-bottom: 14px;
+    margin-bottom: 12px;
   }
 
   .eyebrow {
     font-size: 10px;
-    margin-bottom: 5px;
+    margin-bottom: 4px;
   }
 
   .section-link {
