@@ -79,6 +79,10 @@ public class MediaPlaybackService extends Service {
     // 诊断日志标签：与 MusicControlPlugin 共用，真机抓日志用 `adb logcat -s HutaoMusic`
     private static final String TAG = "HutaoMusic";
 
+    // 下载封面时用的 UA：HttpURLConnection 默认的 Dalvik UA 会被部分图床直接拒绝
+    private static final String COVER_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
+
     // ---- vivo 原子通知 / 原子岛（OriginOS「superx」协议，文档 dev.vivo.com.cn doc/896）----
     // 协议要求：把 notification.superx.* 系列字段作为 Bundle extras 挂在「普通通知」上，
     // 再用 NotificationManager.notify 发出即可，不需要额外的系统库或依赖。
@@ -197,6 +201,11 @@ public class MediaPlaybackService extends Service {
     // 与通知共用大图容易超出 Binder 事务上限，导致整份 metadata 被系统丢掉
     // （原子岛表现成只剩律动波形，歌名和封面图标都没有）。
     private Bitmap coverSmallBitmap;
+    // 由当前歌曲封面生成的动态小图标（状态栏、通知左侧那个图标位）。
+    // Android 5.0 起系统只按 alpha 通道给小图标染色并统一着色，彩色原图会被渲染成一块实心方块，
+    // 所以这里把封面转成单色剪影：图标随歌曲变化，一眼能看出在放哪张封面。
+    // 封面还没下载好时为 null，小图标回退成播放/暂停字形。
+    private Icon coverSmallIcon;
     // 上次记过诊断日志的元数据签名（歌名|歌手|有无封面）：只在内容变化时打日志，避免刷屏
     private String lastMetaLogKey = "";
     // 初值给空串而不是 null：loadCoverAsync 里会直接读它判断「当前是否已是无封面状态」，
@@ -395,8 +404,9 @@ public class MediaPlaybackService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
         Notification.Builder builder = newBaseBuilder()
-                // 状态栏小图标必须跟随播控状态；写死音符会在暂停/播完后仍显示“正在播放”
-                .setSmallIcon(sPlaying ? R.drawable.ic_media_pause : R.drawable.ic_media_play)
+                // 状态栏/通知左侧的小图标：优先用当前歌曲封面生成的动态剪影，
+                // 没有封面时回退成播放/暂停字形（同时兼作播放状态提示）
+                .setSmallIcon(currentSmallIcon())
                 // 无歌曲信息时回退为应用名，避免通知内容空白
                 .setContentTitle(sTitle.isEmpty() ? "胡桃音悦" : sTitle)
                 .setContentText(sArtist.isEmpty()
@@ -626,8 +636,9 @@ public class MediaPlaybackService extends Service {
         String artist = sArtist.isEmpty() ? "正在播放" : sArtist;
 
         Notification.Builder builder = newBaseBuilder(SUPERX_CHANNEL_ID)
-                // 与 MediaStyle 通知保持一致，暂停/结束时状态栏不能残留播放态图标
-                .setSmallIcon(sPlaying ? R.drawable.ic_media_pause : R.drawable.ic_media_play)
+                // 与 MediaStyle 通知保持一致：小图标同样是当前歌曲封面的动态剪影，
+                // 没有封面时才回退成播放/暂停字形，避免暂停/结束时状态栏残留播放态图标
+                .setSmallIcon(currentSmallIcon())
                 .setContentTitle(title)
                 .setContentText(artist)
                 .setContentIntent(contentPendingIntent())
@@ -949,6 +960,8 @@ public class MediaPlaybackService extends Service {
             coverBitmap = null;
             // 会话用的小图也要一起清：否则原子岛会残留上一首的封面图标
             coverSmallBitmap = null;
+            // 动态小图标同样要清：否则状态栏图标还留着上一首歌的封面剪影
+            coverSmallIcon = null;
             syncSessionState();
             notifyNow();
             // 【1.1.1】封面变化也要刷一次原子通知（卡片上的专辑图来自 largeIcon）。
@@ -969,6 +982,9 @@ public class MediaPlaybackService extends Service {
                 // 原因见 SESSION_ART_MAX_PX 注释：大图放进 MediaMetadata 容易撑爆 Binder 事务上限，
                 // 整份 metadata 被丢掉时原子岛就只剩律动波形，没有歌名也没有图标。
                 coverSmallBitmap = result == null ? null : scaleForSession(result);
+                // 同时生成动态小图标：通知左侧/状态栏的那个图标改成当前歌曲封面的剪影，
+                // 换歌后图标跟着换，不再是一成不变的播放/暂停字形
+                coverSmallIcon = result == null ? null : buildCoverSmallIcon(result);
                 syncSessionState();
                 notifyNow();
                 // 【1.1.1】封面下载完成后再刷一次原子通知，让卡片/岛显示正确的专辑图；
@@ -1016,6 +1032,9 @@ public class MediaPlaybackService extends Service {
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(8000);
             conn.setInstanceFollowRedirects(true);
+            // 带一个常见浏览器 UA：部分图床会拒绝没有 UA 的请求，
+            // 封面下载失败时通知里就只剩固定图标，看不出当前是哪首歌
+            conn.setRequestProperty("User-Agent", COVER_USER_AGENT);
             if (referer != null) conn.setRequestProperty("Referer", referer);
             int code = conn.getResponseCode();
             if (code / 100 != 2) {
@@ -1085,6 +1104,70 @@ public class MediaPlaybackService extends Service {
         float ratio = (float) max / Math.max(w, h);
         return Bitmap.createScaledBitmap(src,
                 Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio)), true);
+    }
+
+    /**
+     * 由当前歌曲封面生成通知小图标（动态剪影图标）。
+     *
+     * 为什么不能直接把彩色封面塞进 setSmallIcon：
+     * Android 5.0(Lollipop) 起，系统渲染通知小图标时只取图标的 alpha 通道当形状遮罩，
+     * 再统一染成通知色；直接把彩色封面当小图标，用户看到的是一块纯色方块，完全认不出是哪首歌。
+     * 所以这里自己把封面转成「亮度 → alpha」的单色剪影：暗部实心、亮部镂空，再裁成圆角，
+     * 系统染色后就是这张封面的轮廓。配合通知右侧的彩色大图（setLargeIcon），
+     * 大图看封面、小图标随歌曲变化。
+     *
+     * @param cover 当前歌曲封面位图
+     * @return 生成的单色小图标；封面非法时返回 null（调用方回退到播放/暂停字形）
+     */
+    private Icon buildCoverSmallIcon(Bitmap cover) {
+        if (cover == null) return null;
+        int w = cover.getWidth();
+        int h = cover.getHeight();
+        if (w <= 0 || h <= 0) return null;
+        // 中心裁成正方形：通知小图标是方的，直接缩放会把封面压扁
+        int side = Math.min(w, h);
+        Bitmap square = Bitmap.createBitmap(cover, (w - side) / 2, (h - side) / 2, side, side);
+        // 尺寸取 96px：系统最终会缩到 24dp，起点大一点缩放后边缘才干净
+        int size = 96;
+        Bitmap scaled = Bitmap.createScaledBitmap(square, size, size, true);
+
+        int[] px = new int[size * size];
+        scaled.getPixels(px, 0, size, 0, 0, size, size);
+        float radius = size * 0.22f;
+        float half = size / 2f;
+        for (int row = 0; row < size; row++) {
+            for (int col = 0; col < size; col++) {
+                int p = px[row * size + col];
+                int r = (p >> 16) & 0xFF;
+                int g = (p >> 8) & 0xFF;
+                int b = p & 0xFF;
+                // 亮度：0=纯黑 1=纯白
+                float lum = (0.299f * r + 0.587f * g + 0.114f * b) / 255f;
+                // 暗部实心、亮部镂空；下限 0.3 保证纯色封面也能看出是一张「图」而不是空图标
+                float shape = 0.3f + 0.7f * (float) Math.pow(1f - lum, 1.5f);
+                // 圆角：把方块裁圆，避免生硬的直角
+                float dx = Math.max(Math.abs(col + 0.5f - half) - (half - radius), 0f);
+                float dy = Math.max(Math.abs(row + 0.5f - half) - (half - radius), 0f);
+                float dist = (float) Math.sqrt(dx * dx + dy * dy);
+                float corner = dist <= 0f ? 1f : Math.max(0f, Math.min(1f, radius - dist));
+                int alpha = (int) (shape * corner * 255f);
+                // 保留原 RGB：系统染色时会被覆盖；个别不做染色的 ROM 上仍能看出封面原色
+                px[row * size + col] = (alpha << 24) | (p & 0x00FFFFFF);
+            }
+        }
+        Bitmap iconBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        iconBmp.setPixels(px, 0, size, 0, 0, size, size);
+        return Icon.createWithBitmap(iconBmp);
+    }
+
+    /**
+     * 当前该用的小图标：有封面用封面剪影（每首歌都不同），没封面用播放/暂停字形。
+     *
+     * @return 通知小图标
+     */
+    private Icon currentSmallIcon() {
+        if (coverSmallIcon != null) return coverSmallIcon;
+        return Icon.createWithResource(this, sPlaying ? R.drawable.ic_media_pause : R.drawable.ic_media_play);
     }
 
     @Override
