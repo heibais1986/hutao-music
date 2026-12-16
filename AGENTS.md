@@ -12,6 +12,17 @@
 - 每次新增页面或组件，必须加上手机端适配样式，且改动只在媒体查询内生效，不得影响桌面/平板默认样式。
 - 常见做法：手机上隐藏次要列/按钮、网格改用 auto-fill/minmax、固定宽度面板用 `width: min(固定值, calc(100vw - 边距))` 兜底。
 
+## 部署（Cloudflare Workers）
+- 生产环境跑的是 **Worker 版**（`worker/`），不是 Node 版；改后端接口时记得 Node 版与 Worker 版都要改。
+- 本机 Node 内置 fetch 直连 `api.cloudflare.com` 会 **TCP 连接超时**（`UND_ERR_CONNECT_TIMEOUT`，curl 直连却正常），
+  所以 `npx wrangler deploy` 必须带代理环境变量才能成功：
+  `HTTP_PROXY` / `HTTPS_PROXY` = `http://127.0.0.1:7890`，并打开 `NODE_USE_ENV_PROXY=1`
+  （Node 22.12+ 的官方开关，用 `EnvHttpProxyAgent` 接管全局 dispatcher；wrangler 内部用的就是它）。
+  可直接用 `.workbuddy/tools/deploy-worker.ps1`（自带重试 + Node 22 路径）。
+- 部署后 `wrangler` 会打印 `https://hutao-music.hebeiliulibo.workers.dev`；**国内直连该域名会超时**，
+  验证线上接口要带 `--proxy http://127.0.0.1:7890`。
+- `git push` 同样必须走代理（直连 github.com:443 会被拒），且该代理 TLS 频繁失败，需循环重试。
+
 ## 单曲电台（radio）
 - 后端有**两份**实现，生产跑的是 Worker 版：`server/routes/similar.js`（Node 版）与 `worker/src/index.js`（Worker 版），
   业务逻辑都复用 `server/services/netease.js`；改电台接口时**两边都要改**，否则网页版（Node）与线上（Worker）行为会不一致。
