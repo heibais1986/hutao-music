@@ -11,3 +11,13 @@
 - 手机端断点统一用 `@media (max-width: 767px)`（避开 iPad 的 768px）；≤640px / ≤480px 用于更窄的细分场景。
 - 每次新增页面或组件，必须加上手机端适配样式，且改动只在媒体查询内生效，不得影响桌面/平板默认样式。
 - 常见做法：手机上隐藏次要列/按钮、网格改用 auto-fill/minmax、固定宽度面板用 `width: min(固定值, calc(100vw - 边距))` 兜底。
+
+## 多端（Android / iOS）
+- 平台判定别混用两个概念：
+  - `src/utils/nativeMedia.js` 的 `isNativeApp()` = 有 Android 通知栏插件，**只有 Android 为真**，用于 Android 那套通知栏/前台服务/音频焦点逻辑。
+  - `isNativePlatform()` = 运行在 Capacitor 原生容器内（Android 与 iOS 都为真），直连平台接口、lx 音源、猜你想听等走 `CapacitorHttp`（原生 HTTP，不受 CORS 限制）的能力一律用它。
+- 媒体元素在原生容器内一律不设 `crossOrigin`（否则咪咕等不带 CORS 头的 CDN 会整源播不了）。
+- 新增原生能力：Android 放 `android/app/src/main/java/com/hutao/music/`，iOS 放 `ios/App/App/`；
+  iOS 的锁屏/控制中心播控优先复用网页的 `navigator.mediaSession`，别再写一套原生播控（会和它抢控制权导致按一次切两下）。
+- iOS 只能在 macOS + Xcode 上编译；`.github/workflows/build-ios.yml` 用 macOS runner 出包，
+  `runs-on` 的镜像标签必须选当前可用的（macos-14 已被下线，运行会被直接取消）。
