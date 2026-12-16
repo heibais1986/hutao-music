@@ -144,6 +144,18 @@ open ios/App/App.xcodeproj
 
 在 Xcode 里完成签名与出包：选中 `App` target → **Signing & Capabilities** → 勾选 Automatically manage signing 并选择自己的 Apple Developer 团队（Bundle ID `com.hutao.music` 需先在开发者后台注册）→ Product → Destination 选真机 → Run 装到手机；或 Product → Archive → Distribute App 导出 ipa。
 
+### 装到自己 iPhone 上测试
+
+iOS 装到真机必须有 Apple 签发的 **provisioning profile**（里面含你的设备 UDID），所以「命令行自签名」（自己造证书 + ad-hoc 签名）出来的包**装不进手机**——CI 能编出 `.app`，但装不上。可行的三条路：
+
+| 方式 | 需要什么 | 有效期 | 备注 |
+|---|---|---|---|
+| **Xcode + 免费 Apple ID** | 一台 Mac + Xcode | **7 天** | 最快：Xcode 里 Signing 选 Personal Team，直接 Run 到数据线连的 iPhone；过期后重跑一次即可，无需付费开发者账号、无需注册 Bundle ID |
+| **Xcode + 付费开发者账号** | Mac + $99/年的账号 | 1 年（可续） | 能出 ipa、能用 TestFlight，也能给自己和同事装多台设备 |
+| **CI 出包** | 付费账号 + 仓库 Secrets | 同上 | 把证书/描述文件放进 Secrets，`.github/workflows/build-ios.yml` 直接出可装机 ipa；描述文件要含你的设备 UDID（Xcode 里勾选设备会自动注册） |
+
+没有 Mac 时只能先看模拟器：流水线里的 `smoke-test` 任务会在 macOS runner 的 iOS 模拟器里真跑一次 App 并截图（手动触发流水线时跑）。另外 iPhone 上可以先用 Safari 打开线上站点「分享 → 添加到主屏幕」当 PWA 用，UI 和播放逻辑都能验，只是后台播放与锁屏控制要装 App 才行。
+
 要点：
 
 - `ios\` 工程已提交到仓库；`ios\App\App\public`（前端资源）、`capacitor.config.json`、`config.xml` 由 `npx cap sync ios` 生成，已被 `ios\.gitignore` 忽略
