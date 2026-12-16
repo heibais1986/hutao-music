@@ -20,4 +20,10 @@
 - 新增原生能力：Android 放 `android/app/src/main/java/com/hutao/music/`，iOS 放 `ios/App/App/`；
   iOS 的锁屏/控制中心播控优先复用网页的 `navigator.mediaSession`，别再写一套原生播控（会和它抢控制权导致按一次切两下）。
 - iOS 只能在 macOS + Xcode 上编译；`.github/workflows/build-ios.yml` 用 macOS runner 出包，
-  `runs-on` 的镜像标签必须选当前可用的（macos-14 已被下线，运行会被直接取消）。
+  `runs-on` 的镜像标签必须选当前可用的（macos-14 已被下线，运行会被直接取消；macos-26 与 macos-latest 同为 macOS 26.7.3 / Xcode 26.6）。
+  macOS runner 池子小，**一条流水线别同时排两个 macOS 作业**：曾整 15 分钟拿不到 runner 被平台取消，
+  所以手动触发默认只跑 smoke-test，编译作业用 `run_build` 输入按需开启。
+- iOS 原生容器里的网页是**铺满全屏**的（Capacitor 默认 `contentInsetAdjustmentBehavior = never`）：
+  顶部/底部固定元素必须用 `env(safe-area-inset-*)` 让出安全区，否则 iOS 状态栏会压住顶栏标题、Home 指示条会压住 TabBar。
+  `index.html` 的 viewport 必须带 `viewport-fit=cover`，否则 `env()` 恒为 0（已有代码里的安全区写法会静默失效）。
+  平台无刘海/无状态栏重叠时 `env()` 为 0，取值与未适配时一致。

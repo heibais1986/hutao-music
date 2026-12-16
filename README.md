@@ -156,12 +156,20 @@ iOS 装到真机必须有 Apple 签发的 **provisioning profile**（里面含�
 
 没有 Mac 时只能先看模拟器：流水线里的 `smoke-test` 任务会在 macOS runner 的 iOS 模拟器里真跑一次 App 并截图（手动触发流水线时跑）。另外 iPhone 上可以先用 Safari 打开线上站点「分享 → 添加到主屏幕」当 PWA 用，UI 和播放逻辑都能验，只是后台播放与锁屏控制要装 App 才行。
 
+手动触发（Actions → **Build iOS App** → Run workflow）时：
+
+- 默认**只跑 `smoke-test`**：编译模拟器版 → 启动 iPhone 模拟器 → 安装启动 App → 等接口返回 → 截图。
+  产物 `hutao-music-ios-screenshot`（截图）与 `hutao-music-ios-simlog`（模拟器日志）可在该次运行的 Artifacts 里下载。
+  macOS runner 池子小，同时排两个 macOS 作业容易长时间拿不到 runner 被平台取消，所以默认不跑编译作业。
+- 需要同时验证 Release 归档（出未签名 `.app`）时，把运行输入 `run_build` 勾上即可。
+
 要点：
 
 - `ios\` 工程已提交到仓库；`ios\App\App\public`（前端资源）、`capacitor.config.json`、`config.xml` 由 `npx cap sync ios` 生成，已被 `ios\.gitignore` 忽略
 - **后台播放**：`Info.plist` 里 `UIBackgroundModes = audio` + `AppDelegate` 里把 `AVAudioSession` 设为 `.playback`，两者缺一不可，否则切后台音乐会立刻停
 - **锁屏/控制中心的「正在播放」面板**：由网页的 `navigator.mediaSession` 提供（歌名、歌手、封面 artwork、播放/暂停/上一首/下一首），iOS 的 WebKit 会自动接管，无需再写一套原生播控；Android 那套通知栏插件是 Android 专属，iOS 不需要
 - **麦克风权限**：听歌识曲要用麦克风，`Info.plist` 已写 `NSMicrophoneUsageDescription`，首次识曲时系统弹窗授权
+- **安全区**：iOS 里网页是铺满全屏的，状态栏会盖住顶栏、Home 指示条会盖住 TabBar。已在 `index.html` 的 viewport 加 `viewport-fit=cover`，并在手机端用 `env(safe-area-inset-*)` 让出安全区（`--nav-height`、`--tabbar-height`）
 - **明文 HTTP**：`Info.plist` 开了 `NSAllowsArbitraryLoads`（对应 Android 的 `usesCleartextTraffic`），因为部分音源/封面图床给的是 http 直链；上架前若想收紧，可改成 `NSExceptionDomains` 只放行这些域名
 - **下载的歌曲**：写在 App 自己的「文稿」目录（已开 `UIFileSharingEnabled`），可在「文件」App → 我的 iPhone → 胡桃音悦 中看到
 - **iOS 没有的功能**：vivo 原子岛、通知栏 MediaStyle 卡片是 Android 厂商能力，iOS 用锁屏/控制中心代替；其余功能（播放、搜索、收藏、歌词、听歌识曲、后台播放）与 Android 一致
