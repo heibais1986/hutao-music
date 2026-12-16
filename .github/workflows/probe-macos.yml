@@ -1,0 +1,49 @@
+# 临时探针：确认当前可用的 macOS runner 镜像标签
+# 背景：macos-26 的作业排队 15 分钟仍未被调度、随后被平台取消，
+# 需要确认到底哪个标签此刻能真正拿到 runner，以及该镜像自带的 Xcode 与模拟器运行时。
+# 用完即删。
+name: Probe macOS runners
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: probe-macos
+  cancel-in-progress: true
+
+jobs:
+  probe-latest:
+    runs-on: macos-latest
+    timeout-minutes: 12
+    continue-on-error: true
+    steps:
+      - name: Report
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun simctl list runtimes available
+          xcrun simctl list devices available
+
+  probe-26:
+    runs-on: macos-26
+    timeout-minutes: 12
+    continue-on-error: true
+    steps:
+      - name: Report
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun simctl list runtimes available
+          xcrun simctl list devices available
+
+  probe-15:
+    runs-on: macos-15
+    timeout-minutes: 12
+    continue-on-error: true
+    steps:
+      - name: Report
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun simctl list runtimes available
+          xcrun simctl list devices available
