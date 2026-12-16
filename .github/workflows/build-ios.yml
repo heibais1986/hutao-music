@@ -16,6 +16,14 @@ name: Build iOS App
 
 on:
   workflow_dispatch:
+    inputs:
+      # 手动触发时默认只跑模拟器冒烟测试。macOS runner 池子小，
+      # 编译作业与冒烟作业同时排队容易长时间拿不到 runner（曾整 15 分钟被平台取消），
+      # 所以把编译作业改成按需开启，标签触发时则照常执行。
+      run_build:
+        description: '同时跑 Release 编译作业（归档并导出 ipa）'
+        type: boolean
+        default: false
   push:
     tags:
       - 'v*'
@@ -26,7 +34,11 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
+    # 标签触发时必跑；手动触发时默认跳过，除非显式勾选 run_build
+    if: github.event_name != 'workflow_dispatch' || inputs.run_build
+    # macos-latest 与 macos-26 目前是同一镜像（macOS 26.7.3 / Xcode 26.6），
+    # 用通用标签调度更稳
+    runs-on: macos-latest
     timeout-minutes: 60
     permissions:
       contents: write
@@ -162,7 +174,7 @@ jobs:
   # 而不是只能看着编译通过就完事。只在手动触发时跑（macOS runner 按 10 倍计费）。
   smoke-test:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -199,6 +211,8 @@ jobs:
           set -e
           APP="$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/App.app"
           test -d "$APP"
+          echo "---- 可用模拟器 ----"
+          xcrun simctl list devices available
           DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c "
           import json, sys
           data = json.load(sys.stdin)['devices']
@@ -219,12 +233,41 @@ jobs:
           xcrun simctl boot "$DEVICE_ID" || true
           xcrun simctl bootstatus "$DEVICE_ID" -b
           xcrun simctl install "$DEVICE_ID" "$APP"
-          xcrun simctl launch "$DEVICE_ID" com.hutao.music
+          PID=$(xcrun simctl launch "$DEVICE_ID" com.hutao.music)
+          echo "App 已启动: $PID"
           # 等 App 启动并拉到数据（首页榜单需要走线上接口）
           sleep 20
           mkdir -p "$RUNNER_TEMP/shots"
           xcrun simctl io "$DEVICE_ID" screenshot "$RUNNER_TEMP/shots/launch.png"
+          # 再等一轮，覆盖接口较慢时的数据加载
+          sleep 25
+          xcrun simctl io "$DEVICE_ID" screenshot "$RUNNER_TEMP/shots/home.png"
           ls -l "$RUNNER_TEMP/shots"
+
+      # 把模拟器里 App 的日志一起带出来，方便判断是启动失败还是接口没通
+      - name: Collect simulator logs
+        if: always()
+        run: |
+          set -e
+          DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)['devices']
+          best = None
+          for runtime, devices in data.items():
+              for d in devices:
+                  if d.get('isAvailable') and d.get('name', '').startswith('iPhone'):
+                      best = d['udid']
+                      break
+              if best:
+                  break
+          print(best or '')
+          ")
+          mkdir -p "$RUNNER_TEMP/logs"
+          if [ -n "$DEVICE_ID" ]; then
+            xcrun simctl spawn "$DEVICE_ID" log show --last 3m --style compact 2>/dev/null \
+              | grep -iE 'hutao|capacitor|WebKit' | tail -n 200 > "$RUNNER_TEMP/logs/sim.log" || true
+          fi
+          ls -l "$RUNNER_TEMP/logs" || true
 
       - name: Upload simulator screenshot
         uses: actions/upload-artifact@v4
@@ -232,4 +275,14 @@ jobs:
           name: hutao-music-ios-screenshot
           path: ${{ runner.temp }}/shots
           if-no-files-found: error
+          retention-days: 30
+
+      # 模拟器日志单独放一个产物，出问题时不用重新跑一遍就能看到现场
+      - name: Upload simulator logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hutao-music-ios-simlog
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore
           retention-days: 30
