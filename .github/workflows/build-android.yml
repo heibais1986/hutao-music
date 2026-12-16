@@ -30,10 +30,12 @@ jobs:
     # 创建 Release 需要写权限（默认 GITHUB_TOKEN 只有读权限）
     permissions:
       contents: write
-    # runner 默认 locale 是 POSIX(C)，JVM 的 sun.jnu.encoding 会退化成 ASCII，
-    # Gradle 写产物文件时会把文件名里的中文直接丢掉（「胡桃音悦-1.7.10.apk」变成「-1.7.10.apk」）。
-    # 统一设成 C.UTF-8，让 JVM 按 UTF-8 处理文件名，产物与附件都保留中文前缀。
+    # runner 默认 locale 是 POSIX(C)，JVM 的 sun.jnu.encoding 会退化成 ASCII：
+    # Gradle 写出的产物名是「胡桃音悦-1.7.10.apk」，一旦按 ASCII 编码文件名，
+    # 中文会被直接丢掉（变成「-1.7.10.apk」）。统一设成 C.UTF-8，保证 JVM 按 UTF-8 处理文件名。
     # 放在 job 级，所有步骤（npm / cap sync / gradle）都继承这一份 locale。
+    # 注意：Actions 的 Artifact zip 里的文件名保持中文；但 GitHub Release 的附件「名」由服务端
+    # 统一清洗成 ASCII（附件 label 仍是中文名），这部分与 locale 无关，改不了。
     env:
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
