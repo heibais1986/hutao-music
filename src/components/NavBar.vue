@@ -662,7 +662,10 @@ function hideImg(e) {
 /* ===== 手机（≤767px）：只保留 logo + 搜索/主题按钮，页面切换交给底部 TabBar ===== */
 @media (max-width: 767px) {
   .app-nav {
-    padding: 0 14px;
+    /* 顶栏内容整体下移，让开 iOS 状态栏（原生容器里网页铺满全屏）。
+       高度用 --nav-height（已含顶部安全区），配合 border-box，净内容高度仍是 56px。
+       非 iOS / 无刘海设备 env() 为 0，与改动前一致。 */
+    padding: env(safe-area-inset-top, 0px) 14px 0;
   }
 
   .nav-inner {
