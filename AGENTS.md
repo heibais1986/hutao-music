@@ -12,6 +12,22 @@
 - 每次新增页面或组件，必须加上手机端适配样式，且改动只在媒体查询内生效，不得影响桌面/平板默认样式。
 - 常见做法：手机上隐藏次要列/按钮、网格改用 auto-fill/minmax、固定宽度面板用 `width: min(固定值, calc(100vw - 边距))` 兜底。
 
+## 单曲电台（radio）
+- 后端有**两份**实现，生产跑的是 Worker 版：`server/routes/similar.js`（Node 版）与 `worker/src/index.js`（Worker 版），
+  业务逻辑都复用 `server/services/netease.js`；改电台接口时**两边都要改**，否则网页版（Node）与线上（Worker）行为会不一致。
+- 网易云相似推荐 `simiSong` 的**实测限制**：一次最多返回 5 首（`limit` 给再大也只有 5 首），且 **`offset` 参数完全无效**
+  （offset 取 0/5/10/20/25 返回的都是同一批）。**不要再尝试用分页/翻页拿更多**，续播靠「种子漂移」：
+  把这一批新歌里挑一首当下一轮的种子继续往下挖（`src/stores/player.js` 的 `maybeExtendRadio` / `pickNextSeed`）。
+- 电台**接管播放队列**：点电台后播放列表被替换为「种子 + 相似歌曲」，种子歌立即起播；
+  队列剩余电台歌曲 ≤ `RADIO_KEEP`（3）时后台预拉下一批，所以用户基本听不到断档。
+- `radio.origin` 是用户点电台时的原始种子（用于界面显示「基于《XXX》」），`radio.seed` 是漂移后的当前种子，**两者别混用**。
+- 电台按钮统一用 `src/components/RadioButton.vue`，歌曲卡 / 排行榜行 / 播放条三处复用同一套状态，不要各写一份。
+  首页热门榜单速览卡不加按钮（3 列网格太挤），播放条仍可发起电台。
+- 种子来自抖音 / QQ 等其它平台时没有网易云歌曲 id，服务端用「歌名 + 歌手」搜网易云同名版本（`resolveSeedSong`）；
+  搜不到且该歌在网易云也拿不到相似推荐时，回退到「同歌手的其他歌曲」兜底（≤10 首），避免电台整条断掉。
+- 弱网兜底：服务端歌手兜底超时压到 4s，前端 `fetchSimilarSongs` 用 AbortController 15s 超时，
+  免得按钮长时间空转（网易云偶发 8s+ 甚至十几秒才响应）。
+
 ## 多端（Android / iOS）
 - 平台判定别混用两个概念：
   - `src/utils/nativeMedia.js` 的 `isNativeApp()` = 有 Android 通知栏插件，**只有 Android 为真**，用于 Android 那套通知栏/前台服务/音频焦点逻辑。
