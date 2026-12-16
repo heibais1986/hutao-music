@@ -156,3 +156,80 @@ jobs:
           files: ${{ runner.temp }}/ipa/*.ipa
           fail_on_unmatched_files: false
           generate_release_notes: true
+
+  # 模拟器冒烟测试：在 macOS runner 的 iOS 模拟器里真跑一次 App 并截图。
+  # 用途：没有 Mac / 没有签名证书时，也能验证「能编译 + 能启动 + 能拉到线上数据」，
+  # 而不是只能看着编译通过就完事。只在手动触发时跑（macOS runner 按 10 倍计费）。
+  smoke-test:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web assets
+        run: npm run build
+        env:
+          VITE_API_BASE: ${{ secrets.VITE_API_BASE || vars.VITE_API_BASE }}
+
+      - name: Sync Capacitor
+        run: npx cap sync ios
+
+      # 编译模拟器版本（不需要签名）
+      - name: Build for simulator
+        run: |
+          xcodebuild -project ios/App/App.xcodeproj -scheme App \
+            -configuration Debug -sdk iphonesimulator \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO build
+
+      # 启动模拟器、装 App、拉起进程并截图
+      - name: Run in simulator and screenshot
+        run: |
+          set -e
+          APP="$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/App.app"
+          test -d "$APP"
+          DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)['devices']
+          best = None
+          for runtime, devices in data.items():
+              for d in devices:
+                  if d.get('isAvailable') and d.get('name', '').startswith('iPhone'):
+                      best = d['udid']
+                      break
+              if best:
+                  break
+          print(best or '')
+          ")
+          if [ -z "$DEVICE_ID" ]; then
+            echo '找不到可用的 iPhone 模拟器'; exit 1
+          fi
+          echo "使用模拟器: $DEVICE_ID"
+          xcrun simctl boot "$DEVICE_ID" || true
+          xcrun simctl bootstatus "$DEVICE_ID" -b
+          xcrun simctl install "$DEVICE_ID" "$APP"
+          xcrun simctl launch "$DEVICE_ID" com.hutao.music
+          # 等 App 启动并拉到数据（首页榜单需要走线上接口）
+          sleep 20
+          mkdir -p "$RUNNER_TEMP/shots"
+          xcrun simctl io "$DEVICE_ID" screenshot "$RUNNER_TEMP/shots/launch.png"
+          ls -l "$RUNNER_TEMP/shots"
+
+      - name: Upload simulator screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: hutao-music-ios-screenshot
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: error
+          retention-days: 30
