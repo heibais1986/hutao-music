@@ -100,6 +100,22 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # 规整 Release 附件名：GitHub 会把附件「名」统一清洗成 ASCII（中文被剥掉，
+      # 「胡桃音悦-1.7.10.apk」会变成「-1.7.10.apk」），这在 CI 侧无法规避。
+      # 所以上传前先把产物改成 ASCII 文件名，下载下来的文件名才不会以「-」开头；
+      # 中文名放到附件 label 里，Release 页面照旧显示「胡桃音悦-1.7.10.apk」。
+      # 放在上传 Artifact 之后：Artifact zip 里仍保留中文名。
+      - name: Rename asset to ASCII name
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          cd android/app/build/outputs/apk/debug
+          for f in *.apk; do
+            mv "$f" "hutao-music-${VERSION#v}.apk"
+          done
+          ls -l
+
       # 发布 Release：仅标签触发时执行（手动触发没有对应 tag，跳过）
       # - 以标签名创建 Release（如 v1.0.5），自动汇总自上个版本以来的提交记录作为说明
       # - APK 作为附件挂到 Release 页，用户可在 Releases 区直接下载安装包
@@ -109,3 +125,16 @@ jobs:
         with:
           files: android/app/build/outputs/apk/debug/*.apk
           generate_release_notes: true
+
+      # 把附件的显示名（label）改回中文：上面为了让下载文件名可用改成了 ASCII 名，
+      # 但 Release 列表里希望显示「胡桃音悦-1.7.10.apk」
+      - name: Set asset label to Chinese name
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          ASSET_ID=$(gh api "repos/${{ github.repository }}/releases/tags/$VERSION" --jq '.assets[0].id')
+          gh api -X PATCH "repos/${{ github.repository }}/releases/assets/$ASSET_ID" \
+            -f label="胡桃音悦-${VERSION#v}.apk"
+          echo "asset $ASSET_ID label 已设为中文名"
