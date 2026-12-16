@@ -3,7 +3,7 @@
 // - 打包成 APK 后 WebView 加载的是本地资源，/api 会指向手机本地，必须改用线上服务器地址
 // - 通过 VITE_API_BASE 构建时注入（打包 APK 时由构建命令指定，不写死在代码里）
 //   注意 VITE_API_BASE 应指向服务器根地址（不含 /api），下方统一拼接
-import { isNativeApp } from '../utils/nativeMedia'
+import { isNativePlatform } from '../utils/nativeMedia'
 import { fetchChartsDirect } from './platformCharts'
 import { fetchSongUrlDirect } from './platformSongUrl'
 
@@ -56,7 +56,7 @@ export async function fetchCharts(platform, page) {
   // App 内优先直连平台官方 API（绕过 Cloudflare Worker，见 platformCharts.js）：
   // Worker 域名偶发慢/不可达时排行榜不再失效，直连国内平台接口本身也更快。
   // 直连失败或无数据时回退自建服务端；网页版受 CORS 限制只能走服务端。
-  if (isNativeApp()) {
+  if (isNativePlatform()) {
     try {
       const direct = await fetchChartsDirect(platform, page)
       if (direct) return normalizeChartCovers(direct)
@@ -163,7 +163,7 @@ export async function getSongUrl(song, quality = 'standard', detect = false) {
 
   // App 内优先直连解析（绕过 Cloudflare Worker，见 platformSongUrl.js），
   // 失败时回退服务端接口；返回结构两条路完全一致。
-  if (isNativeApp()) {
+  if (isNativePlatform()) {
     try {
       const direct = await fetchSongUrlDirect(songParams)
       if (direct && direct.url) {

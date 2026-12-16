@@ -13,7 +13,7 @@
 //
 // 覆盖范围：QQ音乐(tx)/网易云音乐(wy)/酷狗音乐(kg)/酷我音乐(kw)，
 // 多线路并发取链 + 音频头校验（详见 qingliang 源码）。
-import { isNativeApp } from '../utils/nativeMedia'
+import { isNativePlatform } from '../utils/nativeMedia'
 // 占位音频黑名单：App 端只做同步判断，避免 WebView 跨域 Range 请求被 CORS 拦截；
 // 服务端 / Worker 会再做一次体积校验
 import { isKnownPlaceholderUrl } from '../../server/services/lxAudioVerify.js'
@@ -69,7 +69,7 @@ function validateScript(script) {
 
 // 从单个地址拉取脚本文本并校验
 async function fetchScriptFrom(url) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(20000) })
+  const res = await fetch(url, { signal: timeoutSignal(20000) })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const script = await res.text()
   const valid = validateScript(script)
@@ -77,10 +77,19 @@ async function fetchScriptFrom(url) {
   return valid
 }
 
+// 生成超时信号：AbortSignal.timeout 在 Safari 16（iOS 16）之前不存在，
+// 直接调用会抛 TypeError 让整条拉取链失败，所以老系统上退化为「不带超时」。
+function timeoutSignal(ms) {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(ms)
+  }
+  return undefined
+}
+
 // 确保音源脚本就绪：本地缓存未过期直接用；过期或缺失时按
 // Worker 镜像 → gh-proxy 镜像 → GitHub 原始地址 的顺序刷新
 export async function ensureLxSource(force = false) {
-  if (!isNativeApp()) return null
+  if (!isNativePlatform()) return null
   const cached = readCachedScript()
   if (cached && !force && Date.now() - cached.fetchedAt < SCRIPT_TTL_MS) {
     scriptMeta = cached
@@ -109,7 +118,7 @@ export async function ensureLxSource(force = false) {
 
 // 应用启动时调用：脚本过期则后台刷新（不阻塞启动，失败静默）
 export function refreshLxSourceInBackground() {
-  if (!isNativeApp()) return
+  if (!isNativePlatform()) return
   const cached = readCachedScript()
   if (!cached || Date.now() - cached.fetchedAt > SCRIPT_TTL_MS) {
     ensureLxSource(true).catch(() => {})
@@ -220,7 +229,7 @@ function getRuntime() {
  */
 export async function resolveViaLxSource(p) {
   const platformKey = PLATFORM_TO_LX[p.platform]
-  if (!platformKey || !isNativeApp()) return null
+  if (!platformKey || !isNativePlatform()) return null
   await ensureLxSource()
   const rt = getRuntime()
   if (!rt) return null

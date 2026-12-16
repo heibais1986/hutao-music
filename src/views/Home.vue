@@ -211,7 +211,7 @@ import { platforms, platformColors } from '../data/platforms'
 import { fetchCharts } from '../services/api'
 import { fetchGuessYouLike } from '../services/platformRecommend'
 import { getRecentPlays, getFavorites } from '../utils/storage'
-import { isNativeApp } from '../utils/nativeMedia'
+import { isNativePlatform } from '../utils/nativeMedia'
 import SongCard from '../components/SongCard.vue'
 
 const route = useRoute()
@@ -227,7 +227,7 @@ const liveCharts = ref({})
 const playingAll = ref(false)
 
 // 猜你想听：仅 App 内提供（网页版受 CORS 限制直连不了平台接口）
-const showGuess = isNativeApp()
+const showGuess = isNativePlatform()
 const guessSongs = ref([])
 const guessLoading = ref(false)
 

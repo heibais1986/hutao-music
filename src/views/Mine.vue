@@ -190,7 +190,7 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { usePlayerStore } from '../stores/player'
 import { getDownloads, getFavorites } from '../utils/storage'
-import { deleteLocalSong, formatSize, isNativeApp } from '../utils/localMusic'
+import { deleteLocalSong, formatSize, isNativeApp, isIOS } from '../utils/localMusic'
 import { platformColors } from '../data/platforms'
 import SongCard from '../components/SongCard.vue'
 import AuthDialog from '../components/AuthDialog.vue'
@@ -278,9 +278,12 @@ const totalSizeText = computed(() => formatSize(downloads.value.reduce((sum, r) 
 // 头图唱片封面：优先第一首本地歌，其次第一首收藏，让页面与用户数据产生联系
 const heroCover = computed(() => downloads.value[0]?.song?.cover || favorites.value[0]?.cover || '')
 
-const storageTip = computed(() => isNativeApp()
-  ? '文件已保存到系统「文档 / 胡桃音悦」目录，可在文件管理器中查看'
-  : '网页版音乐保存在浏览器本地存储中，清除站点数据会将其删除')
+const storageTip = computed(() => {
+  if (!isNativeApp()) return '网页版音乐保存在浏览器本地存储中，清除站点数据会将其删除'
+  // iOS 与 Android 的下载目录位置不同，提示文案要跟着平台走
+  if (isIOS()) return '文件已保存到 App 的「文稿」目录，开启文件共享后可在「文件」App 中查看'
+  return '文件已保存到系统「文档 / 胡桃音悦」目录，可在文件管理器中查看'
+})
 
 function platformColor(p) {
   return platformColors[p] || '#ec4141'

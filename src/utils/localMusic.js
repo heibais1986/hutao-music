@@ -16,6 +16,12 @@ export function isNativeApp() {
   return Capacitor.isNativePlatform()
 }
 
+// 平台判定：iOS 上下载的文件落在 App 自己的「文稿」目录（开启文件共享后可在「文件」App 里看到），
+// Android 上落在系统文档目录。文案提示要按平台区分，否则会对着 iOS 用户说「文件管理器」。
+export function isIOS() {
+  return Capacitor.getPlatform() === 'ios'
+}
+
 // 文件名清洗：去掉 Windows/Android 非法字符，限长避免路径溢出
 function safeName(s) {
   return String(s || '').replace(/[\\/:*?"<>|]/g, '_').trim().slice(0, 80) || '未知'

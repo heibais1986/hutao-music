@@ -42,6 +42,19 @@ export function isNativeApp() {
   return !!plugin()
 }
 
+// 是否运行在 Capacitor 原生容器里（Android / iOS 都算）。
+//
+// 与上面的 isNativeApp() 是两件事，别混用：
+// - isNativeApp() 问的是「有没有 Android 的 MusicControl 插件」，只有 Android 有，
+//   用来决定要不要走 Android 那套通知栏/前台服务/音频焦点逻辑；
+// - isNativePlatform() 问的是「是不是在原生容器里」，直连平台 API、lx 音源这些
+//   依赖 CapacitorHttp（原生 HTTP、不受 CORS 限制）的能力，Android 与 iOS 都能用，
+//   所以它们的判定必须用这个，否则 iOS 上会退化成只能走服务端接口。
+export function isNativePlatform() {
+  const cap = typeof window !== 'undefined' ? window.Capacitor : null
+  return !!(cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform())
+}
+
 // 上一次推送的内容签名：相同内容不再重复调用原生，避免高频刷新通知导致闪烁与耗电
 let lastSignature = ''
 let lastPushAt = 0

@@ -283,7 +283,7 @@ import { prefetchNextAudio, getCachedAudioUrl, releaseCache } from '../services/
 // 睡眠定时：到点自动暂停；倒计时由模块统一维护，播放条只负责展示与暂停
 import { sleepActive, sleepMinutes, sleepRemainingLabel, sleepPresets, setSleepTimer, onSleepExpire } from '../utils/sleepTimer'
 import { initAudioGraph, enableSpectrumGraph, setGraphVolume, resumeAudio, setSpectrumActive, isGraphActive } from '../utils/spectrum'
-import { nativeUpdateState, nativeSetPlaybackActive, nativeIsOtherAppPlaying, nativeStartResumeWatch, nativeStopResumeWatch, registerNativeMediaCommands, unregisterNativeMediaCommands, isNativeApp, nativeClearHeadsetPause, watchWebAudioOutputDisconnect, resolvePlayCommandTarget, isStartupPauseRecoverable } from '../utils/nativeMedia'
+import { nativeUpdateState, nativeSetPlaybackActive, nativeIsOtherAppPlaying, nativeStartResumeWatch, nativeStopResumeWatch, registerNativeMediaCommands, unregisterNativeMediaCommands, isNativeApp, isNativePlatform, nativeClearHeadsetPause, watchWebAudioOutputDisconnect, resolvePlayCommandTarget, isStartupPauseRecoverable } from '../utils/nativeMedia'
 import Playlist from './Playlist.vue'
 import AudioVisualizer from './AudioVisualizer.vue'
 import DesktopLyrics from './DesktopLyrics.vue'
@@ -657,7 +657,10 @@ function initAudio() {
   // 模拟数据），crossOrigin 没有任何收益；反而会拦掉不带跨域响应头的 CDN——
   // 实测咪咕 freetyst CDN 因此整源无法播放（媒体加载被浏览器 CORS 策略拦截）。
   // App 内各平台 CDN 直连一律放行，保证一定有声音。
-  if (!isNativeApp()) audio.crossOrigin = 'anonymous'
+  // 注意：这里按「是否在原生容器里」判断，不能用 isNativeApp()（那是「有没有 Android
+  // 通知栏插件」）：iOS 没有那个插件，但同样是原生容器，同样不能开 crossOrigin，
+  // 否则 iOS 上咪咕这类不带 CORS 头的 CDN 同样整源播不了。
+  if (!isNativePlatform()) audio.crossOrigin = 'anonymous'
   // 默认不接管 Web Audio：先按原生 audio 直出（audio.volume 控音量），保证一定有声音。
   // 仅当用户开启频谱且首次手势成功激活图时才切换为 GainNode 控音（见 onFirstGesture / enableSpectrumGraph）
   initAudioGraph(audio)

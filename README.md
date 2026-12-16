@@ -112,14 +112,67 @@ $env:ANDROID_SDK_ROOT=$env:ANDROID_HOME
 
 ### 发布新版本
 
-1. **递增版本号（三处同步）**：
-   - `android\app\build.gradle` 的 `versionName`
+1. **递增版本号（四处同步）**：
+   - `android\app\build.gradle` 的 `versionName`（`versionCode` 也随之 +1）
    - `src\version.js` 的 `APP_VERSION`
    - 服务器 `server\downloads\version.json` 的 `version`
+   - iOS：`ios\App\App.xcodeproj\project.pbxproj` 里的 `MARKETING_VERSION`（版本号）与 `CURRENT_PROJECT_VERSION`（构建号）
 2. 重新打包后，把 `android\app\build\outputs\apk\debug\胡桃音悦.apk` 复制到服务器 `server\downloads\`（该目录已挂载进容器，替换即生效，无需重建镜像），并更新 `version.json` 中的版本号与更新说明 `notes`。
 3. 用户手机上的 APK 启动时会请求 `/api/version`，检测到更高版本后弹窗提示「下载更新」，跳转系统浏览器下载安装包，下载完成后到通知栏点击安装。
 
 > 安装包下载地址形如 `http://<服务器>:3001/downloads/胡桃音悦.apk`（仓库 `.gitignore` 已忽略 APK 文件，`version.json` 正常提交）。
+
+## iOS App 打包（Capacitor）
+
+iOS 版与 Android 版共用同一套前端代码与 `capacitor.config.ts`。**必须在 macOS + Xcode 上打包**：Windows 编译不了 iOS 工程，也没有苹果的签名证书与描述文件。
+
+```bash
+# 1. 安装依赖（Capacitor 8 要求 Node.js ≥ 22）
+npm install
+
+# 2. 生成 iOS 工程（仓库已提交 ios\ 目录，换机器时再跑一次）
+npx cap add ios
+
+# 3. 构建前端并同步到 iOS 工程（VITE_API_BASE 指向服务器根地址，不含 /api）
+export VITE_API_BASE='https://music.docman.qzz.io'
+npm run build
+npx cap sync ios
+
+# 4. 用 Xcode 打开工程（Capacitor 8 的 iOS 模板走 SPM，没有 .xcworkspace，直接开工程）
+open ios/App/App.xcodeproj
+```
+
+在 Xcode 里完成签名与出包：选中 `App` target → **Signing & Capabilities** → 勾选 Automatically manage signing 并选择自己的 Apple Developer 团队（Bundle ID `com.hutao.music` 需先在开发者后台注册）→ Product → Destination 选真机 → Run 装到手机；或 Product → Archive → Distribute App 导出 ipa。
+
+要点：
+
+- `ios\` 工程已提交到仓库；`ios\App\App\public`（前端资源）、`capacitor.config.json`、`config.xml` 由 `npx cap sync ios` 生成，已被 `ios\.gitignore` 忽略
+- **后台播放**：`Info.plist` 里 `UIBackgroundModes = audio` + `AppDelegate` 里把 `AVAudioSession` 设为 `.playback`，两者缺一不可，否则切后台音乐会立刻停
+- **锁屏/控制中心的「正在播放」面板**：由网页的 `navigator.mediaSession` 提供（歌名、歌手、封面 artwork、播放/暂停/上一首/下一首），iOS 的 WebKit 会自动接管，无需再写一套原生播控；Android 那套通知栏插件是 Android 专属，iOS 不需要
+- **麦克风权限**：听歌识曲要用麦克风，`Info.plist` 已写 `NSMicrophoneUsageDescription`，首次识曲时系统弹窗授权
+- **明文 HTTP**：`Info.plist` 开了 `NSAllowsArbitraryLoads`（对应 Android 的 `usesCleartextTraffic`），因为部分音源/封面图床给的是 http 直链；上架前若想收紧，可改成 `NSExceptionDomains` 只放行这些域名
+- **下载的歌曲**：写在 App 自己的「文稿」目录（已开 `UIFileSharingEnabled`），可在「文件」App → 我的 iPhone → 胡桃音悦 中看到
+- **iOS 没有的功能**：vivo 原子岛、通知栏 MediaStyle 卡片是 Android 厂商能力，iOS 用锁屏/控制中心代替；其余功能（播放、搜索、收藏、歌词、听歌识曲、后台播放）与 Android 一致
+- 前端直连平台接口 / lx 音源在 iOS 同样可用（走 `CapacitorHttp` 原生 HTTP，不受 CORS 限制）；判定用的是「是否在原生容器内」，不是「有没有 Android 插件」
+
+### iOS 出包（命令行，可选）
+
+需要先准备苹果签名材料：`.p12` 证书 + `.mobileprovision` 描述文件（或用 Xcode 自动签名）。
+
+```bash
+# 归档
+xcodebuild -project ios/App/App.xcodeproj -scheme App \
+  -configuration Release -archivePath build/App.xcarchive \
+  -destination 'generic/platform=iOS' archive
+
+# 导出 ipa（需要 ExportOptions.plist 指定 teamID 与签名方式）
+xcodebuild -exportArchive -archivePath build/App.xcarchive \
+  -exportOptionsPlist ExportOptions.plist -exportPath build/ipa
+```
+
+> 仓库里还有一条 iOS 流水线 `.github/workflows/build-ios.yml`：推送 `v*` 标签时用 GitHub 的 macOS runner 出包。
+> 在仓库 Secrets 里配好 `IOS_CERTIFICATE_BASE64`、`IOS_CERTIFICATE_PASSWORD`、`IOS_PROVISIONING_PROFILE`、`IOS_TEAM_ID` 就能直接拿到可安装的 ipa；
+> 没配齐时流水线仍会跑，产出未签名归档（只能验证编译是否通过，装不进手机）。
 
 ## Docker 部署
 
