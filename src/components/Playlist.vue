@@ -7,6 +7,18 @@
         <button class="close-btn" @click="store.closePlaylist" title="关闭">&times;</button>
       </div>
     </div>
+    <!-- 电台模式标识：正在以某首歌为种子连播相似歌曲，可一键退出电台 -->
+    <div v-if="store.radio.active" class="radio-banner">
+      <span class="radio-banner-label">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <circle cx="12" cy="12" r="2.4" />
+          <path d="M8.3 15.7a5.2 5.2 0 0 1 0-7.4" />
+          <path d="M15.7 8.3a5.2 5.2 0 0 1 0 7.4" />
+        </svg>
+        单曲电台 · 基于《{{ store.radio.origin?.title || '当前歌曲' }}》
+      </span>
+      <button class="radio-banner-exit" @click="store.stopRadio">退出</button>
+    </div>
     <div class="playlist-list" ref="listRef" v-if="store.playlist.length">
       <div v-for="(song, idx) in store.playlist" :key="song.id" :ref="el => { if (idx === store.currentIndex) activeEl = el }" class="playlist-item" :class="{ active: idx === store.currentIndex }" @click="store.playSong(song)">
         <img :src="song.cover" :alt="song.title" class="item-cover" @error="hideImg" />
@@ -152,6 +164,46 @@ watch(() => store.showPlaylist, (v) => {
   flex: 1;
   overflow-y: auto;
   padding: 6px;
+}
+
+/* 电台模式标识条：红色细线描边的小标签，说明当前队列是电台流 */
+.radio-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--accent-softer);
+}
+
+.radio-banner-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.radio-banner-exit {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  transition: all 0.2s;
+}
+
+.radio-banner-exit:hover {
+  color: var(--accent);
+  border-color: var(--accent-soft);
+  background: var(--bg-hover);
 }
 
 .playlist-item {

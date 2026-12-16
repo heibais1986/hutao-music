@@ -118,6 +118,74 @@ export async function searchSongs(keyword, limit = 50) {
   }
 }
 
+// 相似歌曲（单曲电台用）：POST /api/v1/discovery/simiSong，免登录可用。
+// 接口返回旧版字段结构（ar/al/dt/fee），mapCloudSong 已兼容这两种字段名。
+// 注意：该接口写死最多返回 5 首，limit 给再大也只有 5 首，且 offset 参数无效
+// （实测 offset 0/5/10 全部返回同一批），所以电台靠「种子漂移」续播：把新拿到的歌当下一轮种子。
+export async function getSimilarSongs(songId) {
+  try {
+    const body = new URLSearchParams({
+      songid: String(songId),
+      limit: '5',
+      offset: '0'
+    }).toString()
+    const { data } = await axios.post('https://music.163.com/api/v1/discovery/simiSong', body, {
+      headers: { ...cookieHeaders, 'Content-Type': 'application/x-www-form-urlencoded' },
+      timeout: 8000
+    })
+    if (data?.code !== 200) return []
+    const songs = data?.songs || []
+    return songs.map(mapCloudSong).filter(s => s?.id)
+  } catch (e) {
+    console.error('NetEase simiSong error:', e.message)
+    return []
+  }
+}
+
+// 跨平台种子解析：其它平台的歌（抖音/QQ/酷狗…）在网易云没有 id，
+// 先用「歌名 + 歌手」在网易云搜出同一首那版，作为相似推荐的种子。
+// 匹配优先级：标题与歌手都对上 > 只标题对上 > 标题近似（忽略括号/版本后缀）且歌手对上 > 歌手对得上 > 第一条。
+
+// 归一化歌名：去掉括号里的补充说明（Live/ remix/ 2022 等）与「·」「-」后的版本后缀，
+// 再去掉空白与大小写差异，让「漠河舞厅」和「漠河舞厅·2022」能匹配上
+function normalizeTitle(title) {
+  return (title || '')
+    .replace(/[（(\[【].*?[)）\]】]/g, '')
+    .split(/[·・]/)[0]
+    .replace(/\s+/g, '')
+    .toLowerCase()
+}
+
+// 归一化歌手：多歌手只取第一个（"A / B" 取 A），去掉空白
+function normalizeArtist(artist) {
+  return (artist || '').split('/')[0].replace(/\s+/g, '').toLowerCase()
+}
+
+export async function resolveSeedSong(title, artist) {
+  const t = (title || '').trim()
+  const a = (artist || '').trim()
+  if (!t && !a) return null
+  const songs = await searchSongs(`${t} ${a}`.trim(), 10)
+  if (!songs.length) return null
+
+  const nt = normalizeTitle(t)
+  const na = normalizeArtist(a)
+  const titleHit = (s) => normalizeTitle(s.title) === nt
+  const nearTitleHit = (s) => {
+    const st = normalizeTitle(s.title)
+    return !!nt && !!st && (st.includes(nt) || nt.includes(st))
+  }
+  const artistHit = (s) => !!na && normalizeArtist(s.artist).includes(na)
+
+  const hit = songs.find(s => titleHit(s) && artistHit(s))
+    || songs.find(s => titleHit(s))
+    || songs.find(s => nearTitleHit(s) && artistHit(s))
+    || songs.find(s => artistHit(s))
+    || songs.find(s => nearTitleHit(s))
+    || songs[0]
+  return hit
+}
+
 // 歌词搜索（听歌识曲用）：cloudsearch 的 type=1006 按歌词内容匹配，返回结构与歌曲搜索相同。
 // 与 searchSongs 分开实现：type=1 是综合搜索（以歌名/歌手为主），拿一整句歌词去搜基本搜不到
 export async function searchSongsByLyrics(keyword, limit = 30) {
@@ -160,7 +228,8 @@ export async function searchArtists(keyword) {
 
 // 获取网易云歌手歌曲：/api/v1/artist 接口不支持 offset 分页（固定返回前 50 首），
 // 因此改用歌曲搜索接口(cloudsearch)按歌手名分页（每页 50 首）；无歌手名时退回详情接口取前 50 首
-export async function getArtistSongs(artistId, artistName, page = 1) {
+// timeout：单曲电台兜底时传更小的值，避免整条请求被拖太久
+export async function getArtistSongs(artistId, artistName, page = 1, timeout = 8000) {
   try {
     let tracks = []
     let hasMore = false
@@ -169,7 +238,7 @@ export async function getArtistSongs(artistId, artistName, page = 1) {
       // 用歌曲搜索代替歌手详情接口，支持 offset 翻页；返回按歌手名过滤确保准确性
       const { data } = await axios.post(`${BASE}/cloudsearch/pc?type=1&s=${encodeURIComponent(artistName)}&offset=${offset}&limit=50`, {}, {
         headers: { ...headers, 'Cookie': 'appver=2.0.2' },
-        timeout: 8000
+        timeout
       })
       const songs = data?.result?.songs || []
       const songCount = data?.result?.songCount || 0

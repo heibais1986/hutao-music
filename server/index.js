@@ -10,6 +10,7 @@ import songRouter from './routes/song.js'
 import accountRouter from './routes/account.js'
 import audioRouter from './routes/audio.js'
 import recognizeRouter from './routes/recognize.js'
+import similarRouter from './routes/similar.js'
 import accessLogger from './access-log.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -36,6 +37,8 @@ app.use('/api', accountRouter)
 app.use('/api', audioRouter)
 // 听歌识曲：/api/recognize（Workers AI 的 Whisper 转歌词后搜索）
 app.use('/api', recognizeRouter)
+// 单曲电台：/api/similar（以一首歌为种子返回相似歌曲，网页版与 App 共用）
+app.use('/api/similar', similarRouter)
 
 app.get('/api/proxy/image', async (req, res) => {
   const { url } = req.query

@@ -5,6 +5,7 @@ import {
   getPlaybackSession, savePlaybackSession, clearPlaybackSession,
   getShuffleState, saveShuffleState, clearShuffleState
 } from '../utils/storage'
+import { fetchSimilarSongs } from '../services/api'
 
 // 收藏/历史改用 IndexedDB 后 addRecentPlay 为异步，播放流程不等待返回值，静默失败即可
 function recordRecent(song) {
@@ -44,6 +45,17 @@ function songKey(song) {
   }
   return key
 }
+
+// ---------- 单曲电台：以一首歌为种子，播放队列由相似歌曲流接管 ----------
+// 交互：歌曲卡/播放条点「电台」→ 拉一批相似歌曲 → 替换播放列表并立即播放种子歌；
+// 队列快播完时自动续拉下一批，播完一批接一批，实现「电台」式的连续播放。
+// 电台态只存在内存里：重启 App 后按普通播放列表恢复，不特意还原电台。
+
+// 网易云的相似歌曲接口一次只给 5 首且不支持翻页（offset 无效），
+// 所以续播靠「种子漂移」：把这一批里的某首歌当成下一轮的种子再拉一批，
+// 电台因此能一直往下挖，不会播几首就断流。
+// 队列里剩余电台歌曲少于这个数时就预拉下一批，保证不会播到一半断流
+const RADIO_KEEP = 3
 
 export const usePlayerStore = defineStore('player', () => {
   const playlist = ref(getPlaylist())
@@ -91,6 +103,18 @@ export const usePlayerStore = defineStore('player', () => {
   const favVersion = ref(0)
   // 下载变更版本号：任意入口下载/删除本地歌曲后 +1，各列表据此刷新"已下载"标记
   const dlVersion = ref(0)
+
+  // 单曲电台状态：
+  // active  是否处于电台模式（播放队列由电台流接管）
+  // origin  用户点「电台」时的那首歌（界面用来显示电台从哪首起播）
+  // seed    下一轮要用的种子歌（电台以此为起点找相似歌曲，播着播着会往下漂）
+  // loading 正在拉取电台歌曲（拉取中不允许重复触发）
+  // exhausted 已经挖不出更多相似歌曲了
+  // songIds 队列中属于电台的歌曲 id，用于判断还剩几首电台歌
+  const radio = ref({ active: false, origin: null, seed: null, loading: false, exhausted: false, songIds: [] })
+
+  // 电台是否正在以某首歌为种子拉取（歌曲卡按钮据此显示加载态）
+  const radioLoadingId = ref('')
 
   const playModes = ['sequence', 'loop', 'random']
 
@@ -350,6 +374,8 @@ export const usePlayerStore = defineStore('player', () => {
     recordRecent(currentSong.value)
     isPlaying.value = true
     persistPlayback()
+    // 电台模式：队列快播完时后台续拉下一批相似歌曲，保证连播不断流
+    maybeExtendRadio()
   }
 
   function playPrev() {
@@ -414,6 +440,8 @@ export const usePlayerStore = defineStore('player', () => {
     duration.value = 0
     // 列表都没了，随机队列和存档一并清掉
     resetShuffle()
+    // 队列空了，电台没有继续的意义
+    resetRadio()
     savePlaylist(playlist.value)
     clearPlaybackSession()
   }
@@ -445,6 +473,8 @@ export const usePlayerStore = defineStore('player', () => {
     playlist.value = [...songs]
     // 换了列表，随机队列按新列表重新开始，旧列表的待播/历史不再沿用
     resetShuffle()
+    // 队列已经不是电台流了，电台随之退出（startRadio 会在换完队列后重新写回电台态）
+    resetRadio()
     currentIndex.value = 0
     currentSong.value = songs[0]
     currentTime.value = 0
@@ -465,12 +495,127 @@ export const usePlayerStore = defineStore('player', () => {
     dlVersion.value++
   }
 
+  // ===== 单曲电台 =====
+
+  // 退出电台模式：播放列表被换成别的内容时，队列已经不是电台流，电台自然失效
+  function resetRadio() {
+    radio.value = { active: false, origin: null, seed: null, loading: false, exhausted: false, songIds: [] }
+    radioLoadingId.value = ''
+  }
+
+  // 主动退出电台（保留当前队列，只是不再续拉相似歌曲）
+  function stopRadio() {
+    resetRadio()
+  }
+
+  // 队列里还剩几首电台歌（不含当前这首），用来判断要不要预拉下一批
+  function remainingRadioCount() {
+    const ids = new Set(radio.value.songIds)
+    if (!ids.size) return 0
+    let n = 0
+    for (let i = currentIndex.value + 1; i < playlist.value.length; i++) {
+      if (ids.has(playlist.value[i]?.id)) n++
+    }
+    return n
+  }
+
+  // 从一批新歌里挑下一轮的种子：排除正在播放的这首后随机取一首，
+  // 这样电台会顺着风格往下漂，又不会固定沿着同一条线走到底
+  function pickNextSeed(songs) {
+    const curId = currentSong.value?.id
+    const pool = songs.filter(s => s && s.id !== curId)
+    if (!pool.length) return null
+    return pool[Math.floor(Math.random() * pool.length)]
+  }
+
+  /**
+   * 开启单曲电台：以 seed 这首歌为起点拉一批相似歌曲，替换播放队列并立即播放种子歌。
+   * 之后队列快播完时会自动续拉下一批（maybeExtendRadio，种子会顺着新歌往下漂）。
+   * @param seed 种子歌对象（需要 title/artist；网易云的歌会带上 platformId）
+   * @returns { ok: boolean, message?: string, count?: number } 供调用方提示
+   */
+  async function startRadio(seed) {
+    if (!seed || (!seed.title && !seed.artist)) return { ok: false, message: '这首歌缺少歌名/歌手信息' }
+    if (radio.value.loading) return { ok: false, message: '电台正在加载中' }
+    const seedId = seed.id || `${seed.title}|${seed.artist}`
+    radioLoadingId.value = seed.id || ''
+    radio.value = { active: true, origin: seed, seed, loading: true, exhausted: false, songIds: [] }
+    try {
+      const { songs } = await fetchSimilarSongs(seed)
+      // 请求期间用户可能已经开了别的电台或换歌了，这时丢弃本次结果
+      const curSeedId = radio.value.seed?.id || `${radio.value.seed?.title}|${radio.value.seed?.artist}`
+      if (curSeedId !== seedId) {
+        radioLoadingId.value = ''
+        return { ok: false, message: '电台已切换' }
+      }
+      radioLoadingId.value = ''
+      radio.value.loading = false
+      if (!songs.length) {
+        radio.value.exhausted = true
+        resetRadio()
+        return { ok: false, message: '没有找到相似歌曲' }
+      }
+      // 电台队列 = 种子歌 + 相似歌曲（去掉与种子重复的那首）
+      const fresh = songs.filter(s => s.id !== seed.id)
+      // 先换队列（playAll 内部会重置电台态），再写回新的电台态
+      playAll([seed, ...fresh])
+      radio.value = {
+        active: true,
+        origin: seed,
+        seed: pickNextSeed(fresh) || seed,
+        loading: false,
+        exhausted: false,
+        songIds: fresh.map(s => s.id)
+      }
+      return { ok: true, count: fresh.length }
+    } catch (e) {
+      radioLoadingId.value = ''
+      radio.value.loading = false
+      resetRadio()
+      return { ok: false, message: e.message || '电台启动失败' }
+    }
+  }
+
+  // 电台队列快播完时后台续拉下一批相似歌曲（不阻塞切歌，播到队尾时队列已经续上）
+  function maybeExtendRadio() {
+    const r = radio.value
+    if (!r.active || r.loading || r.exhausted || !r.seed) return
+    if (remainingRadioCount() > RADIO_KEEP) return
+    const seed = r.seed
+    r.loading = true
+    fetchSimilarSongs(seed).then(({ songs }) => {
+      // 请求期间可能已经退出电台或换了种子，这时丢弃结果
+      if (radio.value.seed?.id !== seed.id) return
+      radio.value.loading = false
+      if (!songs.length) {
+        radio.value.exhausted = true
+        return
+      }
+      // 只追加队列里还没有的，避免同一首重复出现
+      const exist = new Set(playlist.value.map(s => s.id))
+      const fresh = songs.filter(s => !exist.has(s.id))
+      if (fresh.length) {
+        playlist.value.push(...fresh)
+        radio.value.songIds = [...radio.value.songIds, ...fresh.map(s => s.id)]
+        shuffleDirty = true
+        savePlaylist(playlist.value)
+      }
+      // 种子往下漂：这一批里的某首成为下一轮的种子，电台因此能一直续下去
+      const nextSeed = pickNextSeed(fresh)
+      if (nextSeed) radio.value.seed = nextSeed
+    }).catch(() => {
+      radio.value.loading = false
+    })
+  }
+
   return {
     currentSong, playlist, currentIndex, isPlaying, volume, currentTime, duration,
     playMode,     showPlaylist, playModes, nextMode,
     rawLyrics, rawTransLyrics, currentLyricIndex, desktopLyrics, showLyricsPanel, seekTime, favVersion, dlVersion,
+    radio, radioLoadingId,
     playSong, togglePlay, playNext, playPrev, peekNextSong, addToPlaylist, removeFromPlaylist,
     clearPlaylist, setVolume, togglePlayMode, togglePlaylist, closePlaylist, playAll, touchFavVersion, touchDlVersion,
+    startRadio, stopRadio, maybeExtendRadio,
     persistPlayback
   }
 })

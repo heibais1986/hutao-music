@@ -140,6 +140,14 @@
               <span class="color-dot amber"></span>
             </button>
           </template>
+          <!-- 单曲电台：以当前播放的歌为种子，拉相似歌曲接管播放队列连续播放 -->
+          <button class="ctrl-btn radio-toggle-btn" :class="{ active: store.radio.active }" @click="onRadio" :disabled="!store.currentSong" title="单曲电台（基于当前歌曲）">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <circle cx="12" cy="12" r="2.4" />
+              <path d="M8.3 15.7a5.2 5.2 0 0 1 0-7.4" />
+              <path d="M15.7 8.3a5.2 5.2 0 0 1 0 7.4" />
+            </svg>
+          </button>
           <!-- 播放列表：网易云式队列图标（两横+播放三角+短横） -->
           <button class="ctrl-btn playlist-toggle-btn" @click="store.togglePlaylist" :class="{ active: store.showPlaylist }" title="播放列表">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="11.5" x2="20" y2="11.5"/><path d="M4 16.5v5l4.2-2.5z" fill="currentColor" stroke="none"/><line x1="11.5" y1="19" x2="20" y2="19"/></svg>
@@ -265,6 +273,11 @@
     <!-- 下载结果提示：成功/失败都用同一条轻提示，2 秒自动消失 -->
     <transition name="fade">
       <div v-if="dlToast" class="vip-toast dl-toast">{{ dlToast }}</div>
+    </transition>
+
+    <!-- 单曲电台提示：电台开启/失败都提示一次，2 秒自动消失 -->
+    <transition name="fade">
+      <div v-if="radioToast" class="vip-toast radio-toast">{{ radioToast }}</div>
     </transition>
   </div>
 </template>
@@ -1805,6 +1818,28 @@ async function downloadSong() {
   }
 }
 
+// 单曲电台：以当前播放的歌为种子，拉一批相似歌曲接管播放队列
+const radioToast = ref('')
+let radioToastTimer = null
+
+function showRadioToast(msg) {
+  radioToast.value = msg
+  clearTimeout(radioToastTimer)
+  radioToastTimer = setTimeout(() => { radioToast.value = '' }, 2200)
+}
+
+async function onRadio() {
+  if (!store.currentSong) return
+  // 电台开始后当前播放的歌就是种子歌，标题在播放前先取一份，避免中途切歌导致文案对不上
+  const seedTitle = store.currentSong.title
+  const res = await store.startRadio(store.currentSong)
+  if (res.ok) {
+    showRadioToast(`电台已开启 · 基于《${seedTitle}》`)
+  } else {
+    showRadioToast(res.message || '电台启动失败')
+  }
+}
+
 // 进度条点击跳转：点击位置转换为播放进度
 function seekProgress(e) {
   if (!progressRef.value || !durationSec.value || isDragging.value) return
@@ -2637,6 +2672,9 @@ onUnmounted(() => {
 
 /* 下载提示：绿色成功基调，与失败提示的位置/动效一致 */
 .dl-toast { background: rgba(34, 197, 94, 0.94); }
+
+/* 单曲电台提示：与下载提示同位置，用红色基调区分「电台」这一功能 */
+.radio-toast { background: rgba(236, 65, 65, 0.94); }
 
 /* 下载按钮转圈 */
 .dl-spin { animation: player-dl-spin 0.9s linear infinite; }

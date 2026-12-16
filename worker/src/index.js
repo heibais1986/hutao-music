@@ -202,6 +202,52 @@ app.get('/api/search', async (c) => {
   }
 })
 
+// ==================== 单曲电台 ====================
+// 以一首歌为种子返回一批相似歌曲，逻辑与 Node 版 server/routes/similar.js 一致。
+// 接口特性：simiSong 一次最多给 5 首且 offset 参数无效（翻页拿到的还是同一批），
+// 所以电台靠「种子漂移」续播：前端把这一批里的歌当下一轮种子再来一次。
+app.get('/api/similar', async (c) => {
+  const platform = c.req.query('platform')
+  const songId = c.req.query('songId')
+  const title = c.req.query('title')
+  const artist = c.req.query('artist')
+
+  try {
+    let seed = null
+    if (platform === '网易云音乐' && songId) {
+      // 本身就是网易云的歌，直接用它当种子
+      seed = { id: String(songId), title: title || '', artist: artist || '' }
+    } else {
+      // 其它平台：先在网易云搜出对应的那首作为种子
+      const found = await netease.resolveSeedSong(title, artist)
+      if (!found) return c.json({ code: 200, data: { songs: [], seed: null, source: 'none' } })
+      seed = { id: found.platformId, title: found.title, artist: found.artist }
+    }
+
+    // 第一优先：网易云的相似歌曲（最多 5 首）
+    let songs = await netease.getSimilarSongs(seed.id)
+    let source = 'simi'
+
+    // 兜底：有些歌拿不到相似推荐，改用「同歌手的其他歌曲」顶上，保证电台不会整条断掉
+    if (!songs.length && seed.artist) {
+      const artistResult = await netease.getArtistSongs('', seed.artist, 1, 4000)
+      songs = (artistResult?.songs || [])
+        .filter(s => s.platformId !== seed.id && s.title !== seed.title)
+        .slice(0, 10)
+      source = songs.length ? 'artist' : 'none'
+    } else if (!songs.length) {
+      source = 'none'
+    }
+
+    const reason = source === 'artist'
+      ? `同歌手《${seed.artist}》的其他歌曲`
+      : `与《${seed.title || seed.artist}》相似`
+    return c.json({ code: 200, data: { songs: songs.map(s => ({ ...s, reason })), seed, source } })
+  } catch (e) {
+    return c.json({ code: 500, message: e.message }, 500)
+  }
+})
+
 // ==================== 歌曲 ====================
 // 清洗歌词文本里的 HTML 实体（如 &nbsp; &amp; &lt; &#39;），避免原样显示
 function sanitizeLyricsText(text) {

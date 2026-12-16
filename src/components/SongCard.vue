@@ -40,6 +40,8 @@
         <line x1="12" y1="3" x2="12" y2="15" />
       </svg>
     </button>
+    <!-- 单曲电台按钮：以这首歌为种子拉相似歌曲，接管播放队列连续播放 -->
+    <RadioButton v-if="showRadio" :song="song" />
     <button class="fav-btn" :class="favClass" @click.stop="toggleFav"><span class="fav-heart">&#x2665;</span></button>
   </div>
 </template>
@@ -51,6 +53,7 @@ import { downloadSongToLocal } from '../utils/localMusic'
 import { ensureAudioCached, cloudAudioFor, audioCacheVersion } from '../services/audioCache'
 import { platformColors } from '../data/platforms'
 import { usePlayerStore } from '../stores/player'
+import RadioButton from './RadioButton.vue'
 
 const store = usePlayerStore()
 
@@ -62,7 +65,9 @@ const props = defineProps({
   // 是否只显示播放按钮（我的喜欢/历史播放等处显式提供播放入口）
   showPlay: { type: Boolean, default: false },
   // 歌名/歌手下方的附加说明（猜你想听的推荐理由等）
-  note: { type: String, default: '' }
+  note: { type: String, default: '' },
+  // 是否显示「单曲电台」按钮：默认显示，点它会以这首歌为种子生成相似歌曲电台
+  showRadio: { type: Boolean, default: true }
 })
 
 const emit = defineEmits(['play', 'add', 'fav-changed'])
@@ -149,6 +154,9 @@ async function onDownload() {
     dlResetTimer = setTimeout(() => { if (dlState.value === 'error') dlState.value = 'idle' }, 2500)
   }
 }
+
+// ---------- 单曲电台 ----------
+// 电台按钮抽到 RadioButton 组件里（歌曲卡/排行榜行/首页榜单行共用同一套逻辑）
 </script>
 
 <style scoped>

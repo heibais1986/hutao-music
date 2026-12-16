@@ -126,6 +126,41 @@ export async function searchArtists(keyword) {
   }
 }
 
+// 单曲电台：拉一批与种子歌相似的歌曲。
+// 走自建服务端代理（/api/similar）：网易云相似歌曲接口没有 CORS 头，
+// 网页版浏览器直连会被拦，服务端代理后网页版与 App 共用同一份数据。
+// seed 传歌曲对象：网易云的歌用 platformId 直接当种子，其它平台由服务端跨平台搜同名的网易云版本。
+// 注意：该接口一次只给一批（5 首左右），电台靠「种子漂移」续播——
+// 把这一批里的歌当下一轮种子再来一次，没有分页参数。
+// 返回 { songs, seed, source }，source 为 simi（相似推荐）/ artist（同歌手兜底）/ none（取不到）。
+export async function fetchSimilarSongs(seed) {
+  const params = new URLSearchParams()
+  if (seed?.platform) params.set('platform', seed.platform)
+  if (seed?.platformId) params.set('songId', seed.platformId)
+  if (seed?.title) params.set('title', seed.title)
+  if (seed?.artist) params.set('artist', seed.artist)
+  // 平台接口偶发十几秒才响应，这里主动超时，
+  // 让按钮尽快回到可重试状态，而不是一直转圈
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 15000)
+  try {
+    const res = await apiFetch(`${API_BASE}/similar?${params.toString()}`, { signal: controller.signal })
+    const json = await res.json()
+    if (json.code === 200) {
+      const songs = json.data?.songs || []
+      // 封面可能是代理相对路径，APK 里统一转绝对地址
+      songs.forEach(s => { if (s) s.cover = toAbsolute(s.cover) })
+      return { songs, seed: json.data?.seed || null, source: json.data?.source || 'none' }
+    }
+    return { songs: [], seed: null, source: 'none' }
+  } catch (e) {
+    console.warn('相似歌曲获取失败:', e.message)
+    return { songs: [], seed: null, source: 'none' }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 // 获取播放地址。quality: standard/high/lossless（音质档位，由播放器选择并持久化）。
 // detect=true 时后端同时探测该歌曲可用音质，返回 { url, availableQualities }
 // 1.0.8：统一返回 { url, directUrl, availableQualities }。

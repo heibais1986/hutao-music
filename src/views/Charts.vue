@@ -79,6 +79,8 @@
           <span class="col-action">
             <button class="action-btn play-btn" @click="store.playSong(song)" title="播放">&#x25B6;</button>
             <button class="action-btn add-btn" @click="store.addToPlaylist(song)" title="添加到播放列表">&#x2795;</button>
+            <!-- 单曲电台：以这首歌为种子拉相似歌曲接管播放队列 -->
+            <RadioButton :song="song" />
             <!-- 下载到本地：转圈=下载中，绿勾=已入本地音乐，红叉=失败可重试 -->
             <button class="action-btn dl-btn" :class="'dl-' + dlStateOf(song.id)" :disabled="dlStateOf(song.id) === 'loading'" :title="dlTitleOf(song.id)" @click="onDownload(song)">
               <svg v-if="dlStateOf(song.id) === 'loading'" class="dl-icon spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
@@ -116,6 +118,7 @@ import { fetchCharts } from '../services/api'
 import { getFavorites, addFavorite, removeFavorite, getDownloads } from '../utils/storage'
 import { downloadSongToLocal } from '../utils/localMusic'
 import HutaoLoading from '../components/HutaoLoading.vue'
+import RadioButton from '../components/RadioButton.vue'
 
 const route = useRoute()
 const store = usePlayerStore()
@@ -587,7 +590,8 @@ watch(() => store.dlVersion, refreshDownloaded)
 .col-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; }
 .col-artist { width: 150px; color: var(--text-secondary); flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .col-duration { width: 58px; color: var(--text-muted); text-align: right; flex-shrink: 0; font-variant-numeric: tabular-nums; }
-.col-action { width: 134px; display: flex; gap: 2px; flex-shrink: 0; opacity: 0.35; transition: opacity 0.2s; }
+/* 操作列宽度容纳 5 个按钮（播放/加列表/电台/下载/收藏） */
+.col-action { width: 166px; display: flex; gap: 2px; flex-shrink: 0; opacity: 0.35; transition: opacity 0.2s; }
 
 .chart-row:hover .col-action {
   opacity: 1;
@@ -832,7 +836,7 @@ watch(() => store.dlVersion, refreshDownloaded)
 
   .col-rank { width: 28px; }
   .col-cover { width: 42px; }
-  .col-action { width: 116px; opacity: 1; gap: 0; }
+  .col-action { width: 145px; opacity: 1; gap: 0; }
 
   .rank-badge {
     width: 24px;
@@ -876,7 +880,7 @@ watch(() => store.dlVersion, refreshDownloaded)
 
   .col-rank { width: 24px; }
   .col-cover { width: 38px; }
-  .col-action { width: 87px; }
+  .col-action { width: 116px; }
 
   .col-cover img.row-cover {
     width: 38px;
