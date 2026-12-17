@@ -17,6 +17,7 @@ import android.media.AudioAttributes;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -82,6 +83,13 @@ public class MediaPlaybackService extends Service {
     // 下载封面时用的 UA：HttpURLConnection 默认的 Dalvik UA 会被部分图床直接拒绝
     private static final String COVER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
+
+    // Capacitor 本地服务器里 content:// 的代理前缀：设备媒体库的封面/音频都被网页侧转成了
+    // http://localhost/_capacitor_content_/... 这种形式，原生侧要用 ContentResolver 读时先还原回去
+    private static final String CAPACITOR_CONTENT_PREFIX = "/_capacitor_content_";
+
+    // Capacitor 本地服务器里的文件代理前缀：内嵌封面缓存到本地文件后走这种地址，原生侧直接读文件
+    private static final String CAPACITOR_FILE_PREFIX = "/_capacitor_file_";
 
     // ---- vivo 原子通知 / 原子岛（OriginOS「superx」协议，文档 dev.vivo.com.cn doc/896）----
     // 协议要求：把 notification.superx.* 系列字段作为 Bundle extras 挂在「普通通知」上，
@@ -1026,6 +1034,14 @@ public class MediaPlaybackService extends Service {
      * @return 解码后的原图，失败返回 null
      */
     private Bitmap fetchImage(String url, String referer) {
+        // 设备媒体库的封面是 content:// URI，网页侧转成了 Capacitor 本地服务器地址
+        // （http://localhost/_capacitor_content_/...）。这个地址只在 WebView 里能取到，
+        // 原生进程用 HttpURLConnection 连不上，所以这里还原成 content:// 直接用 ContentResolver 读。
+        String contentUri = toContentUri(url);
+        if (contentUri != null) return fetchContentImage(contentUri);
+        // 内嵌封面缓存到本地文件后，网页侧会转成 /_capacitor_file_/data/... 这种地址，同样要还原成文件路径直接读
+        String localPath = toLocalFilePath(url);
+        if (localPath != null) return fetchLocalImage(localPath);
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(url).openConnection();
@@ -1051,6 +1067,61 @@ public class MediaPlaybackService extends Service {
             return null;
         } finally {
             if (conn != null) conn.disconnect();
+        }
+    }
+
+    /**
+     * 把 Capacitor 本地服务器的 content 代理地址还原成 content:// URI。
+     *
+     * 形如 http://localhost/_capacitor_content_/media/external/audio/albumart/123，
+     * 还原后是 content://media/external/audio/albumart/123（"content:/" + 以 / 开头的剩余路径）。
+     * 不是这个形式返回 null，交给原来的 HTTP 分支处理。
+     */
+    private String toContentUri(String url) {
+        if (url == null) return null;
+        int idx = url.indexOf(CAPACITOR_CONTENT_PREFIX);
+        if (idx < 0) return null;
+        // 前缀后面紧跟的是 "/media/..."，原样接在 "content:/" 后面就是 content://media/...
+        String rest = url.substring(idx + CAPACITOR_CONTENT_PREFIX.length());
+        if (!rest.startsWith("/")) return null;
+        return "content:/" + rest;
+    }
+
+    /** 用 ContentResolver 读取 content:// 图片（设备媒体库的专辑封面走这条路） */
+    private Bitmap fetchContentImage(String contentUri) {
+        try (InputStream in = getContentResolver().openInputStream(Uri.parse(contentUri))) {
+            Bitmap raw = BitmapFactory.decodeStream(in);
+            if (raw == null) Log.w(TAG, "content 封面解码失败: " + contentUri);
+            return raw;
+        } catch (Exception e) {
+            Log.w(TAG, "content 封面读取异常: " + contentUri + " -> " + e);
+            return null;
+        }
+    }
+
+    /**
+     * 把 Capacitor 本地服务器的文件代理地址还原成本地文件路径。
+     * 形如 http://localhost/_capacitor_file_/data/data/com.hutao.music/cache/hutao-art/5524.jpg
+     * → /data/data/com.hutao.music/cache/hutao-art/5524.jpg。不是这个形式返回 null。
+     */
+    private String toLocalFilePath(String url) {
+        if (url == null) return null;
+        int idx = url.indexOf(CAPACITOR_FILE_PREFIX);
+        if (idx < 0) return null;
+        String path = url.substring(idx + CAPACITOR_FILE_PREFIX.length());
+        if (!path.startsWith("/")) return null;
+        return path;
+    }
+
+    /** 直接读本地文件里的图片（内嵌封面缓存走这条路） */
+    private Bitmap fetchLocalImage(String path) {
+        try {
+            Bitmap raw = BitmapFactory.decodeFile(path);
+            if (raw == null) Log.w(TAG, "本地封面解码失败: " + path);
+            return raw;
+        } catch (Exception e) {
+            Log.w(TAG, "本地封面读取异常: " + path + " -> " + e);
+            return null;
         }
     }
 

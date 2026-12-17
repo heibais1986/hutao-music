@@ -130,6 +130,9 @@ export async function downloadSongToLocal(song, quality = 'standard') {
 export async function resolveLocalPlayUrl(song) {
   try {
     if (isNativeApp()) {
+      // 设备媒体库歌曲：content:// URI 交给 Capacitor 本地服务器（/_capacitor_content_/ 前缀），
+      // 它会用 ContentResolver 打开并按 Range 分片返回，所以拖进度条、断点续播都正常
+      if (song.localContentUri) return Capacitor.convertFileSrc(song.localContentUri)
       if (!song.localPath) return ''
       const { uri } = await Filesystem.getUri({ directory: Directory.Documents, path: song.localPath })
       return Capacitor.convertFileSrc(uri)
@@ -157,4 +160,119 @@ export function formatSize(bytes) {
   const n = Number(bytes) || 0
   if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`
   return `${(n / 1024 / 1024).toFixed(1)} MB`
+}
+
+// ========== 设备媒体库（Android） ==========
+// 手机里已有的歌现在也能在 App 内播：Android 侧用原生 MediaLibrary 插件查系统 MediaStore 索引，
+// 拿到每首歌的 content:// URI，交给 Capacitor 本地服务器转成可播放的 http 地址。
+// 浏览器不允许枚举本地文件、iOS 读系统媒体库要 Apple 的 media-user-data entitlement，
+// 所以这个入口只在 Android 上出现。
+
+// 是否运行在 Android 原生容器里（设备媒体库能力只在这里存在）
+export function isAndroidApp() {
+  return Capacitor.getPlatform() === 'android'
+}
+
+// 取原生插件代理：非原生环境或插件未注册时返回 null。
+// 与 nativeMedia.js 取 MusicControl 的写法保持一致——Capacitor 在页面加载时把原生插件
+// 注入到 window.Capacitor.Plugins 上，从这里取才不会因为模块加载顺序拿不到。
+function mediaLibraryPlugin() {
+  const cap = window.Capacitor
+  if (!cap || typeof cap.isNativePlatform !== 'function' || !cap.isNativePlatform()) return null
+  return (cap.Plugins && cap.Plugins.MediaLibrary) || null
+}
+
+// 毫秒转 "分:秒"，与线上歌曲的 duration 字段（字符串）保持同一口径
+function formatDuration(ms) {
+  const total = Math.floor((Number(ms) || 0) / 1000)
+  if (!total) return '00:00'
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
+}
+
+// 原生 MediaStore 字段 → App 内统一的歌曲结构
+function toDeviceSong(item) {
+  // 专辑封面也是 content:// URI，同样能被本地服务器取到
+  const artUri = item.albumArtUri || ''
+  // MediaStore 对没有标签的文件会把歌手写成 "<unknown>"，这里换成正常文案
+  const artist = item.artist && item.artist !== '<unknown>' ? item.artist : '未知歌手'
+  return {
+    // id 形如 media:123，与线上歌曲（netease_xxx / qq_xxx）不会撞号
+    id: item.id,
+    mediaId: item.mediaId,
+    title: item.title || '未知歌曲',
+    artist,
+    album: item.album || '',
+    platform: '本地',
+    duration: formatDuration(item.duration),
+    size: Number(item.size) || 0,
+    cover: artUri ? Capacitor.convertFileSrc(artUri) : '',
+    // local 标记让播放条走本地分支，不去解析线上播放地址
+    local: true,
+    // content:// URI：播放时用 Capacitor.convertFileSrc 转成 http 地址
+    localContentUri: item.contentUri || '',
+    source: 'device'
+  }
+}
+
+/**
+ * 逐首补内嵌封面：MediaStore 的专辑图在很多设备上是空的（album_art=NULL），
+ * 这时只能让原生从音频文件里读内嵌图片，取到后回填 cover，列表里的灰方块就变成真封面。
+ *
+ * 不 await 完再返回：取图是逐首解析文件、比较慢，先把列表显示出来，封面取到再一张张补上。
+ * 传入的要是响应式数组里的元素（代理对象），这样回填才能触发界面刷新。
+ */
+export function loadDeviceArt(songs) {
+  const plugin = mediaLibraryPlugin()
+  if (!plugin || !songs?.length) return
+  const limit = 3
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < songs.length) {
+      const song = songs[cursor++]
+      if (!song || song.mediaId == null) continue
+      try {
+        // mediaId 传字符串：原生侧 PluginCall.getLong 只认 Long 类型，小整数会被解析成 Integer 取不到值
+        const res = await plugin.art({ mediaId: String(song.mediaId) })
+        const path = res?.path
+        if (path) song.cover = Capacitor.convertFileSrc(path)
+      } catch { /* 取不到封面就保持占位图，不影响播放 */ }
+    }
+  }
+  for (let i = 0; i < Math.min(limit, songs.length); i++) worker()
+}
+
+/**
+ * 扫描设备媒体库。
+ * 返回 { granted, items, canAskAgain, error, unsupported }：
+ * - granted=false：用户没给读取权限，前端要提示并引导去系统设置开启
+ * - unsupported=true：当前平台没有这个能力（网页版 / iOS）
+ */
+export async function scanDeviceMusic() {
+  if (!isAndroidApp()) return { granted: true, items: [], unsupported: true }
+  try {
+    const plugin = mediaLibraryPlugin()
+    if (!plugin) return { granted: true, items: [], unsupported: true }
+    const res = await plugin.scan()
+    return {
+      granted: res.granted !== false,
+      canAskAgain: !!res.canAskAgain,
+      error: res.error || '',
+      items: (res.items || []).map(toDeviceSong)
+    }
+  } catch (e) {
+    return { granted: true, items: [], error: String(e?.message || e) }
+  }
+}
+
+/** 打开本应用的系统设置页：权限被永久拒绝后系统不会再弹框，只能让用户自己去开 */
+export async function openDeviceMusicSettings() {
+  if (!isAndroidApp()) return false
+  try {
+    const plugin = mediaLibraryPlugin()
+    if (!plugin) return false
+    await plugin.openAppSettings()
+    return true
+  } catch {
+    return false
+  }
 }

@@ -19,6 +19,7 @@
   - 桌面歌词（可拖动，支持小 / 中 / 大字号档位）
   - B站视频自动取 CC 字幕 / AI 字幕转歌词，无字幕时回退弹幕
 - **收藏**：本地收藏（localStorage）+ 收藏爱心动画（收藏 3 倍放大、取消裂开心碎）
+- **本地音乐库**（Android）：扫描手机系统媒体库，手机里已有的歌直接在 App 内播放，离线不耗流量
 - **下载**：一键下载当前播放歌曲
 - **歌手详情**：查看歌手歌曲列表，支持翻页
 - **听歌识曲**：搜索页点麦克风，听 15–45 秒外部歌声即可认出歌曲（原理是「Whisper 转歌词 → 歌词搜索」，只对有人声演唱的片段有效，详见下文）
@@ -109,6 +110,7 @@ $env:ANDROID_SDK_ROOT=$env:ANDROID_HOME
 - 应用图标：PWA 与 APK 均使用 `public/icons/hutao.png`（APK 侧已按各密度缩放进 `android\app\src\main\res\mipmap-*`）
 - APK 内不会注册 Service Worker（本地 assets 无需缓存），避免旧 SW 缓存导致覆盖安装白屏；网页版仍正常使用 PWA
 - 听歌识曲需要录音权限，`AndroidManifest.xml` 已声明 `RECORD_AUDIO`，首次识曲时自动弹出系统授权；旧版 APK 没有这个权限，需安装带本功能的新包才能在 App 内识曲
+- 扫描手机本地音乐需要读音频权限：Android 13+ 用 `READ_MEDIA_AUDIO`，13 以下用 `READ_EXTERNAL_STORAGE`；「我的 → 本地音乐 → 扫描手机音乐」首次点击时申请，拒绝后只能去系统设置里手动开启
 - 修改前端代码后重新打包：重跑第 3、4 步即可
 
 ### 发布新版本

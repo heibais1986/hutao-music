@@ -69,4 +69,10 @@
          但清单里必须先声明，否则系统直接拒绝。MODIFY_AUDIO_SETTINGS 是 Capacitor 同一次授权里一并申请的 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- 扫描手机里已有的本地音乐：Android 13+ 用细分媒体权限读音频；
+         13 以下系统没有细分权限，只能申请整卡存储权限，故限定 maxSdkVersion -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 </manifest>

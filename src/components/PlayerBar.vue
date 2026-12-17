@@ -1731,7 +1731,8 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
   // 每次起播都刷新「下一首」的地址预取与整曲预缓存；切到别的歌后旧缓存会在命中校验时被淘汰。
   prefetchNextUrl()
 
-  const lrc = await getLyrics(song)
+  // 设备媒体库的歌曲没有平台来源（id 形如 media:123），线上查不到歌词，直接跳过这次请求
+  const lrc = song.source === 'device' ? { lyrics: '', transLyrics: '' } : await getLyrics(song)
   if (seq !== loadSeq) return
   if (lrc) {
     store.rawLyrics = lrc.lyrics || ''

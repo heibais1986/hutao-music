@@ -74,7 +74,7 @@
             <line x1="12" y1="3" x2="12" y2="15" />
           </svg>
           本地音乐
-          <span class="mine-count">{{ downloads.length }}</span>
+          <span class="mine-count">{{ downloads.length + deviceSongs.length }}</span>
         </button>
         <button class="mine-tab" :class="{ active: tab === 'favorites' }" @click="switchTab('favorites')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -88,8 +88,77 @@
       <div class="mine-body">
         <!-- ===== 本地音乐 ===== -->
         <template v-if="tab === 'local'">
+          <!-- 设备音乐库：扫描手机系统媒体库，把手机里已有的歌收进来直接播（仅 Android 有该能力） -->
+          <section v-if="canScanDevice" class="device-block">
+            <div class="list-head">
+              <span class="list-count">设备音乐库<span v-if="deviceSongs.length"> · {{ deviceSongs.length }} 首</span></span>
+              <button
+                class="play-all-btn"
+                :class="{ playing: playingDevice }"
+                :disabled="!deviceSongs.length"
+                @click="playAllDevice"
+              >&#x25B6; 播放全部</button>
+            </div>
+
+            <div class="scan-row">
+              <button class="scan-btn" :disabled="scanning" @click="doScanDevice">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 21l-4.35-4.35" />
+                  <circle cx="11" cy="11" r="8" />
+                </svg>
+                {{ scanning ? '扫描中…' : (deviceSongs.length ? '重新扫描' : '扫描手机音乐') }}
+              </button>
+              <span class="scan-hint">{{ scanHint }}</span>
+            </div>
+
+            <!-- 权限被拒：系统不会再弹授权框，只能引导用户去设置页手动开启 -->
+            <p v-if="devicePermDenied" class="device-warn">
+              未获得读取本地音乐的权限，扫不到手机里的歌。
+              <button class="link-btn" @click="openDeviceSettings">去系统设置开启</button>
+            </p>
+
+            <div v-if="deviceSongs.length" class="local-list">
+              <div
+                v-for="song in deviceSongs"
+                :key="song.id"
+                class="local-row"
+                :class="{ playing: isCurrent(song) }"
+                @click="playDevice(song)"
+              >
+                <div class="local-cover">
+                  <img v-if="song.cover" :src="song.cover" :alt="song.title" loading="lazy" @error="e => e.target.style.display = 'none'" />
+                  <span v-else class="cover-note">&#x266B;</span>
+                  <span class="cover-play">&#x25B6;</span>
+                  <!-- 正在播放的小音柱 -->
+                  <span v-if="isCurrent(song)" class="row-eq" :class="{ paused: !store.isPlaying }"><i></i><i></i><i></i></span>
+                </div>
+                <div class="local-info">
+                  <div class="local-title">
+                    <span class="title-text">{{ song.title }}</span>
+                    <span class="platform-tag" :style="{ background: deviceTagColor + '20', color: deviceTagColor }">本地</span>
+                  </div>
+                  <div class="local-meta device-meta">
+                    <span>{{ song.artist }}</span>
+                    <span class="meta-sep">&middot;</span>
+                    <span>{{ song.duration }}</span>
+                    <span class="meta-sep device-meta-size-sep">&middot;</span>
+                    <span class="device-meta-size">{{ formatSize(song.size) }}</span>
+                  </div>
+                </div>
+                <div class="local-actions" @click.stop>
+                  <button class="row-btn play" :title="isCurrent(song) ? '正在播放' : '播放'" @click="playDevice(song)">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div v-else-if="!scanning && !devicePermDenied" class="device-empty">
+              扫描手机里已下载的音乐，收进 App 直接播放，不消耗流量
+            </div>
+          </section>
+
           <div v-if="downloads.length" class="list-head">
-            <span class="list-count">共 {{ downloads.length }} 首 · 离线可播</span>
+            <span class="list-count">已下载 · {{ downloads.length }} 首 · 离线可播</span>
             <button class="play-all-btn" :class="{ playing: playingAll }" @click="playAllLocal">&#x25B6; 播放全部</button>
           </div>
 
@@ -144,7 +213,7 @@
             </div>
           </div>
 
-          <div v-else class="empty-state">
+          <div v-else-if="!deviceSongs.length" class="empty-state">
             <div class="empty-icon-wrap">
               <svg viewBox="0 0 24 24" class="empty-icon" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -190,7 +259,7 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { usePlayerStore } from '../stores/player'
 import { getDownloads, getFavorites } from '../utils/storage'
-import { deleteLocalSong, formatSize, isNativeApp, isIOS } from '../utils/localMusic'
+import { deleteLocalSong, formatSize, isNativeApp, isIOS, isAndroidApp, scanDeviceMusic, openDeviceMusicSettings, loadDeviceArt } from '../utils/localMusic'
 import { platformColors } from '../data/platforms'
 import SongCard from '../components/SongCard.vue'
 import AuthDialog from '../components/AuthDialog.vue'
@@ -241,7 +310,16 @@ async function recachePending() {
 const tab = ref(route.query.tab === 'favorites' ? 'favorites' : 'local')
 const downloads = ref([])
 const favorites = ref([])
+// 设备媒体库扫描结果：不入库，每次扫描都是系统媒体库当时的快照，
+// 好处是手机上删了歌、下了新歌，重新扫一次就是最新的，不会留过期记录
+const deviceSongs = ref([])
+const scanning = ref(false)
+// 权限被拒：系统不会再弹授权框，只能引导用户去系统设置里手动开
+const devicePermDenied = ref(false)
+// 上次扫描时间，用于在按钮旁提示「什么时候扫的」
+const lastScanAt = ref(0)
 const playingAll = ref(false)
+const playingDevice = ref(false)
 // 待确认删除的记录 id；3.5 秒不操作自动收起，避免误触后一直停在确认态
 const confirmId = ref('')
 let confirmTimer = null
@@ -289,6 +367,9 @@ function platformColor(p) {
   return platformColors[p] || '#ec4141'
 }
 
+// 设备音乐库的来源标签色：与线上平台的品牌色区分开，绿色代表「来自本机」
+const deviceTagColor = '#10b981'
+
 function formatDate(ts) {
   const d = new Date(Number(ts) || Date.now())
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -319,6 +400,58 @@ function playAllFav() {
   playingAll.value = true
   store.playAll(favorites.value)
   setTimeout(() => { playingAll.value = false }, 350)
+}
+
+// ========== 设备媒体库 ==========
+// 只有 Android 原生容器才有这个能力（浏览器不能枚举本地文件，iOS 读系统媒体库要 Apple 授权）
+const canScanDevice = computed(() => isAndroidApp())
+
+const scanHint = computed(() => {
+  if (scanning.value) return '正在读取手机媒体库…'
+  if (lastScanAt.value) return `上次扫描：${formatDate(lastScanAt.value)}`
+  return '读取手机媒体库里的音乐'
+})
+
+// 扫描设备音乐库：授权 → 查库 → 回填列表；权限被拒时给出「去设置」引导
+async function doScanDevice() {
+  if (!canScanDevice.value || scanning.value) return
+  scanning.value = true
+  devicePermDenied.value = false
+  try {
+    const res = await scanDeviceMusic()
+    if (!res.granted) {
+      // 没拿到权限：清空列表并提示，避免用户以为手机里没歌
+      deviceSongs.value = []
+      devicePermDenied.value = true
+      return
+    }
+    deviceSongs.value = res.items
+    lastScanAt.value = Date.now()
+    // 封面异步补：MediaStore 里大多没有专辑图，改为从音频文件内嵌图里取，取到再回填
+    loadDeviceArt(deviceSongs.value)
+    if (res.error) console.warn('扫描设备音乐库出错：', res.error)
+  } catch (e) {
+    console.warn('扫描设备音乐库失败：', e)
+  } finally {
+    scanning.value = false
+  }
+}
+
+// 跳到本应用的系统设置页手动开启权限
+async function openDeviceSettings() {
+  await openDeviceMusicSettings()
+}
+
+// 播放设备里的歌：歌曲对象已带 local + localContentUri，播放条直接解析 content:// 地址
+function playDevice(song) {
+  store.playSong(song)
+}
+
+function playAllDevice() {
+  if (!deviceSongs.value.length) return
+  playingDevice.value = true
+  store.playAll(deviceSongs.value.map(s => ({ ...s })))
+  setTimeout(() => { playingDevice.value = false }, 350)
 }
 
 function askDelete(rec) {
@@ -796,6 +929,74 @@ async function doDelete(rec) {
   color: var(--text-muted);
 }
 
+/* ===== 设备音乐库（扫描手机系统媒体库） ===== */
+.device-block {
+  margin-bottom: 22px;
+}
+
+/* 扫描按钮 + 说明一行：按钮靠左，说明文字占剩余空间并允许换行 */
+.scan-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.scan-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  background: var(--bg-soft);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  padding: 6px 14px;
+  transition: opacity 0.2s, transform 0.2s;
+}
+.scan-btn svg { width: 13px; height: 13px; }
+.scan-btn:hover:not(:disabled) { opacity: 0.85; }
+.scan-btn:active:not(:disabled) { transform: scale(0.96); }
+.scan-btn:disabled { opacity: 0.5; cursor: default; }
+
+.scan-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+/* 权限被拒提示：文案与「去设置」按钮同行 */
+.device-warn {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  background: var(--bg-soft);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+}
+
+.link-btn {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  padding: 0;
+  margin-left: 2px;
+}
+.link-btn:hover { text-decoration: underline; }
+
+/* 未扫描时的空态说明：一行浅色文字，不做成大块空状态，避免和「还没有本地音乐」抢视觉 */
+.device-empty {
+  padding: 12px 2px 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
 /* ===== 收藏列表 ===== */
 .fav-list {
   border-radius: var(--radius-sm);
@@ -961,6 +1162,12 @@ async function doDelete(rec) {
   }
 
   .platform-tag { display: none; }
+
+  /* 设备音乐库行：超窄屏隐藏文件大小（含其前面的分隔点），避免末尾出现孤立的「·」 */
+  .device-meta-size,
+  .device-meta .device-meta-size-sep {
+    display: none;
+  }
 
   .confirm-tip { display: none; }
 

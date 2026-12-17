@@ -25,6 +25,8 @@ public class MainActivity extends BridgeActivity {
         // 必须在 super.onCreate 之前注册：BridgeActivity.onCreate 内部会调用 load()
         // 构建 Bridge，之后再 registerPlugin 只写进 builder 而不会被装配，JS 侧将取不到插件
         registerPlugin(MusicControlPlugin.class);
+        // 设备媒体库扫描：读系统 MediaStore 的本地音乐，供「我的-本地音乐」使用
+        registerPlugin(MediaLibraryPlugin.class);
 
         super.onCreate(savedInstanceState);
         // Android WebView 默认要求用户手势才能播放媒体，导致后台自动切歌时
