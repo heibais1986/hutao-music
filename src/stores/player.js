@@ -3,7 +3,8 @@ import { ref, computed, watch, toRaw } from 'vue'
 import {
   getPlaylist, savePlaylist, addRecentPlay, getVolume, saveVolume,
   getPlaybackSession, savePlaybackSession, clearPlaybackSession,
-  getShuffleState, saveShuffleState, clearShuffleState
+  getShuffleState, saveShuffleState, clearShuffleState,
+  getRadioBackup, saveRadioBackup, clearRadioBackup
 } from '../utils/storage'
 import { fetchSimilarSongs } from '../services/api'
 
@@ -49,7 +50,9 @@ function songKey(song) {
 // ---------- 单曲电台：以一首歌为种子，播放队列由相似歌曲流接管 ----------
 // 交互：歌曲卡/播放条点「电台」→ 拉一批相似歌曲 → 替换播放列表并立即播放种子歌；
 // 队列快播完时自动续拉下一批，播完一批接一批，实现「电台」式的连续播放。
-// 电台态只存在内存里：重启 App 后按普通播放列表恢复，不特意还原电台。
+// 电台是「临时接管」：接管前把原播放列表与播放位置备份下来（内存 + localStorage 双份），
+// 退出电台时整表还原并回到原来那首歌；电台进行中 App 被回收/重开时也按备份还原，
+// 否则播放列表已经被电台内容落盘，用户的原列表就永久丢了。
 
 // 网易云的相似歌曲接口一次只给 5 首且不支持翻页（offset 无效），
 // 所以续播靠「种子漂移」：把这一批里的某首歌当成下一轮的种子再拉一批，
@@ -57,19 +60,36 @@ function songKey(song) {
 // 队列里剩余电台歌曲少于这个数时就预拉下一批，保证不会播到一半断流
 const RADIO_KEEP = 3
 
+// 电台种子的唯一标识：有 id 用 id，没有 id（跨平台歌曲等）用「歌名|歌手」。
+// 导出给按钮组件判断「是不是我这首歌正在生成电台」，两边口径必须一致，否则按钮状态会错位。
+export function radioSeedKey(song) {
+  return song?.id || `${song?.title}|${song?.artist}`
+}
+
 export const usePlayerStore = defineStore('player', () => {
-  const playlist = ref(getPlaylist())
+  // 启动时若发现电台备份：说明上次是在电台进行中被关闭/被系统回收的。
+  // 电台态只在内存里、不会跨重启恢复，但播放列表已经按电台内容落盘，
+  // 这里按备份还原原列表与播放位置，避免用户的原列表被电台流永久覆盖。
+  const startupBackup = getRadioBackup()
+  const playlist = ref(startupBackup ? startupBackup.playlist : getPlaylist())
   // 启动时恢复上次播放会话：只恢复歌曲/索引/进度/模式，不自动出声，
   // 避免 WebView 被系统回收后重新打开 App 时进度归零、播放按钮无歌可播。
   const savedSession = getPlaybackSession()
-  const restoredSong = savedSession?.song || null
+  // 有电台备份时以备份为准：会话里那首是电台歌，已经不在还原后的列表里
+  const restoredSong = startupBackup ? (startupBackup.song || null) : (savedSession?.song || null)
   const currentSong = ref(restoredSong)
   const currentIndex = ref(restoredSong ? playlist.value.findIndex(s => s.id === restoredSong.id) : -1)
   const isPlaying = ref(false)
   const volume = ref(getVolume())
-  const currentTime = ref(Number(savedSession?.time) || 0)
-  const duration = ref(Number(savedSession?.duration) || 0)
+  // 备份还原时进度归零：会话里的进度属于电台歌，不能套到原列表那首上
+  const currentTime = ref(startupBackup ? 0 : (Number(savedSession?.time) || 0))
+  const duration = ref(startupBackup ? 0 : (Number(savedSession?.duration) || 0))
   const playMode = ref(['sequence', 'loop', 'random'].includes(savedSession?.playMode) ? savedSession.playMode : 'sequence')
+  // 备份用完即弃：写回还原后的列表并清掉备份，避免下次启动重复还原
+  if (startupBackup) {
+    savePlaylist(playlist.value)
+    clearRadioBackup()
+  }
   const showPlaylist = ref(false)
   const rawLyrics = ref('')
   const rawTransLyrics = ref('')
@@ -113,8 +133,18 @@ export const usePlayerStore = defineStore('player', () => {
   // songIds 队列中属于电台的歌曲 id，用于判断还剩几首电台歌
   const radio = ref({ active: false, origin: null, seed: null, loading: false, exhausted: false, songIds: [] })
 
-  // 电台是否正在以某首歌为种子拉取（歌曲卡按钮据此显示加载态）
+  // 电台是否正在以某首歌为种子拉取（歌曲卡/播放条按钮据此显示加载态）。
+  // 存的是 radioSeedKey(seed)：按钮组件拿自己的 key 比对，多个入口共用同一份状态。
   const radioLoadingId = ref('')
+
+  // 电台接管前的备份：{ playlist, index, song }。
+  // 只在「从普通列表进入电台」时记录；电台中再次点电台（换种子）不能覆盖它，
+  // 否则备份会变成电台列表，退出时就回不到最初的列表了。
+  let radioBackup = null
+
+  // 电台代次：每次重置/新开电台 +1。在途请求返回后据此判断结果是否还属于当前这一轮，
+  // 只比对 seed.id 挡不住「退出后用同一首歌重开」「旧请求返回时新一轮正在 loading」这类串台。
+  let radioGen = 0
 
   const playModes = ['sequence', 'loop', 'random']
 
@@ -440,8 +470,9 @@ export const usePlayerStore = defineStore('player', () => {
     duration.value = 0
     // 列表都没了，随机队列和存档一并清掉
     resetShuffle()
-    // 队列空了，电台没有继续的意义
+    // 队列空了，电台没有继续的意义；用户主动清空列表，电台备份也一并作废
     resetRadio()
+    discardRadioBackup()
     savePlaylist(playlist.value)
     clearPlaybackSession()
   }
@@ -468,13 +499,16 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   // 播放全部：清空原播放列表并替换为传入列表，从第一首开始播放
-  function playAll(songs) {
+  // fromRadio：电台接管队列时调用，此时不能作废电台备份（备份正是为退出电台时还原而存的）
+  function playAll(songs, { fromRadio = false } = {}) {
     if (!songs?.length) return
     playlist.value = [...songs]
     // 换了列表，随机队列按新列表重新开始，旧列表的待播/历史不再沿用
     resetShuffle()
     // 队列已经不是电台流了，电台随之退出（startRadio 会在换完队列后重新写回电台态）
     resetRadio()
+    // 用户自己换了列表：电台备份里的旧列表已经没有还原的意义，留着只会在下次误还原
+    if (!fromRadio) discardRadioBackup()
     currentIndex.value = 0
     currentSong.value = songs[0]
     currentTime.value = 0
@@ -524,15 +558,55 @@ export const usePlayerStore = defineStore('player', () => {
 
   // ===== 单曲电台 =====
 
-  // 退出电台模式：播放列表被换成别的内容时，队列已经不是电台流，电台自然失效
+  // 退出电台模式：播放列表被换成别的内容时，队列已经不是电台流，电台自然失效。
+  // 代次 +1：让所有在途的电台请求（startRadio / maybeExtendRadio）返回后自行作废，
+  // 不再比对 seed.id —— 退出后用同一首歌重开时 id 相同，只靠 id 挡不住串台。
+  // 这里不动备份：备份只在用户主动换列表（playAll/clearPlaylist）或退出电台时处理。
   function resetRadio() {
+    radioGen++
     radio.value = { active: false, origin: null, seed: null, loading: false, exhausted: false, songIds: [] }
     radioLoadingId.value = ''
   }
 
-  // 主动退出电台（保留当前队列，只是不再续拉相似歌曲）
+  // 作废电台备份：用户自己换了播放列表，或已按备份还原过，再留着只会在下次误还原
+  function discardRadioBackup() {
+    if (!radioBackup) return
+    radioBackup = null
+    clearRadioBackup()
+  }
+
+  /**
+   * 主动退出电台：把播放列表还原成电台接管前的样子，并回到当时那首歌重新播放。
+   * 电台是「临时接管」，退出后原列表必须能回来（原来只停续拉、队列仍是电台流，
+   * 且电台内容已经落盘，重启后原列表就彻底丢了）。
+   * 电台期间手动增删的歌不保留：还原的是接管那一刻的列表。
+   */
   function stopRadio() {
+    const backup = radioBackup
     resetRadio()
+    discardRadioBackup()
+    // 没有备份（理论上不会发生）时退化为「只停止续拉」，保持当前队列不动
+    if (!backup) return
+    playlist.value = backup.playlist
+    // 列表换了，随机队列按还原后的列表重新开始
+    resetShuffle()
+    const song = backup.song
+    const idx = song ? playlist.value.findIndex(s => s.id === song.id) : -1
+    // 优先用列表里的对象，保证 currentSong 与队列同源（封面 patch 等才一致）
+    currentSong.value = idx >= 0 ? playlist.value[idx] : null
+    currentIndex.value = idx
+    // 从头播放：PlayerBar 监听 currentSong 走的是 loadSong(song, { autoplay: true })，
+    // 不带 resumeTime，原进度传不进去，置 0 与实际行为一致
+    currentTime.value = 0
+    duration.value = 0
+    savePlaylist(playlist.value)
+    if (currentSong.value) {
+      isPlaying.value = true
+      persistPlayback()
+    } else {
+      isPlaying.value = false
+      clearPlaybackSession()
+    }
   }
 
   // 队列里还剩几首电台歌（不含当前这首），用来判断要不要预拉下一批
@@ -558,34 +632,48 @@ export const usePlayerStore = defineStore('player', () => {
   /**
    * 开启单曲电台：以 seed 这首歌为起点拉一批相似歌曲，替换播放队列并立即播放种子歌。
    * 之后队列快播完时会自动续拉下一批（maybeExtendRadio，种子会顺着新歌往下漂）。
+   * 接管前会把原播放列表与播放位置存成备份，退出电台（stopRadio）时整表还原。
    * @param seed 种子歌对象（需要 title/artist；网易云的歌会带上 platformId）
    * @returns { ok: boolean, message?: string, count?: number } 供调用方提示
    */
   async function startRadio(seed) {
     if (!seed || (!seed.title && !seed.artist)) return { ok: false, message: '这首歌缺少歌名/歌手信息' }
-    if (radio.value.loading) return { ok: false, message: '电台正在加载中' }
-    const seedId = seed.id || `${seed.title}|${seed.artist}`
-    radioLoadingId.value = seed.id || ''
+    // 本次请求的代次：返回时若代次已变（用户退出了电台 / 又开了别的电台），结果整批作废，
+    // 且不能去动当前的电台态与 loadingId —— 那已经是新一轮的状态了
+    const gen = ++radioGen
+    // 开这次电台之前的电台态：换种子失败时要退回它，不能直接清空。
+    // 队列此时还是上一轮电台列表，清掉电台态会让 banner 与「退出」入口消失，原列表就再也还原不回去。
+    const prevRadio = radio.value.active
+      ? { ...radio.value, songIds: [...radio.value.songIds] }
+      : null
+    radioLoadingId.value = radioSeedKey(seed)
     radio.value = { active: true, origin: seed, seed, loading: true, exhausted: false, songIds: [] }
     try {
       const { songs } = await fetchSimilarSongs(seed)
-      // 请求期间用户可能已经开了别的电台或换歌了，这时丢弃本次结果
-      const curSeedId = radio.value.seed?.id || `${radio.value.seed?.title}|${radio.value.seed?.artist}`
-      if (curSeedId !== seedId) {
-        radioLoadingId.value = ''
-        return { ok: false, message: '电台已切换' }
-      }
+      if (gen !== radioGen) return { ok: false, message: '电台已切换' }
       radioLoadingId.value = ''
-      radio.value.loading = false
       if (!songs.length) {
-        radio.value.exhausted = true
-        resetRadio()
+        // 服务端明确答复没有相似歌曲（不是网络问题）：电台起不来，队列保持原样。
+        // 电台中换种子时同样要保住原电台态，别把退出入口一起清掉
+        if (prevRadio) radio.value = { ...prevRadio, loading: false }
+        else resetRadio()
         return { ok: false, message: '没有找到相似歌曲' }
       }
       // 电台队列 = 种子歌 + 相似歌曲（去掉与种子重复的那首）
       const fresh = songs.filter(s => s.id !== seed.id)
+      // 备份只在「从普通列表进入电台」时记录：电台中换种子再开一次电台，
+      // 必须保留最初那份备份，否则还原出来的会是电台列表而不是用户的原列表。
+      // 每首歌浅拷贝一份：队列里的对象后续可能被 patchSongMeta 改写，不能污染备份。
+      if (!radioBackup) {
+        radioBackup = {
+          playlist: playlist.value.map(s => ({ ...s })),
+          index: currentIndex.value,
+          song: currentSong.value ? { ...currentSong.value } : null
+        }
+        saveRadioBackup(radioBackup)
+      }
       // 先换队列（playAll 内部会重置电台态），再写回新的电台态
-      playAll([seed, ...fresh])
+      playAll([seed, ...fresh], { fromRadio: true })
       radio.value = {
         active: true,
         origin: seed,
@@ -596,10 +684,16 @@ export const usePlayerStore = defineStore('player', () => {
       }
       return { ok: true, count: fresh.length }
     } catch (e) {
+      // 请求期间已退出/换了电台：当前状态属于新一轮，不能被这次失败清掉
+      if (gen !== radioGen) return { ok: false, message: '电台已切换' }
       radioLoadingId.value = ''
-      radio.value.loading = false
-      resetRadio()
-      return { ok: false, message: e.message || '电台启动失败' }
+      // 换种子失败：退回开这次电台之前的电台态，保留 banner 与退出入口。
+      // loading 一律解开：本次请求已结束，原先在途的续拉请求因代次变化会被整批丢弃，
+      // 锁不解开电台就再也续不了拉了。从普通列表进入时本来就没有电台态，直接重置。
+      if (prevRadio) radio.value = { ...prevRadio, loading: false }
+      else resetRadio()
+      // fetchSimilarSongs 已把浏览器英文错误换成中文文案，这里只做兜底
+      return { ok: false, message: e?.message || '电台启动失败' }
     }
   }
 
@@ -609,12 +703,15 @@ export const usePlayerStore = defineStore('player', () => {
     if (!r.active || r.loading || r.exhausted || !r.seed) return
     if (remainingRadioCount() > RADIO_KEEP) return
     const seed = r.seed
+    const gen = radioGen
     r.loading = true
     fetchSimilarSongs(seed).then(({ songs }) => {
-      // 请求期间可能已经退出电台或换了种子，这时丢弃结果
-      if (radio.value.seed?.id !== seed.id) return
+      // 请求期间可能已经退出电台、换了种子或重开了电台：代次对不上就整批丢弃，
+      // 也不去动 loading —— 那已经是新一轮的状态
+      if (gen !== radioGen) return
       radio.value.loading = false
       if (!songs.length) {
+        // 服务端明确答复挖不到更多了（不是网络问题）：标记枯竭，不再续拉
         radio.value.exhausted = true
         return
       }
@@ -631,6 +728,9 @@ export const usePlayerStore = defineStore('player', () => {
       const nextSeed = pickNextSeed(fresh)
       if (nextSeed) radio.value.seed = nextSeed
     }).catch(() => {
+      // 网络失败/超时不算枯竭：只解锁 loading，下次切歌时会再试一次，
+      // 否则一次抖动就会让电台永久停在同一批歌上循环
+      if (gen !== radioGen) return
       radio.value.loading = false
     })
   }

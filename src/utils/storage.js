@@ -12,7 +12,9 @@ const KEYS = {
   // 播放会话：WebView 被系统回收/重载后，据此恢复当前歌曲、索引与进度
   PLAYBACK_SESSION: 'musichub_playback_session',
   // 随机播放队列：记录本轮待播/已播顺序，重开后接着上一轮播而不是整轮重来
-  SHUFFLE_STATE: 'musichub_shuffle_state'
+  SHUFFLE_STATE: 'musichub_shuffle_state',
+  // 电台接管播放列表前的备份：电台会整表替换并落盘，没有备份的话退出电台或重启后原列表就彻底没了
+  RADIO_BACKUP: 'musichub_radio_backup'
 }
 
 // 收藏/最近播放上限
@@ -405,6 +407,35 @@ export function saveShuffleState(state) {
 export function clearShuffleState() {
   try {
     localStorage.removeItem(KEYS.SHUFFLE_STATE)
+  } catch { /* 存储不可用则忽略 */ }
+}
+
+// ---------- 电台接管前的播放列表备份 ----------
+// 电台会把播放列表整表替换成「种子 + 相似歌曲」并落盘，退出电台时要还原成原来的列表，
+// 所以接管前必须先存一份备份。备份跟着落盘：电台进行中 App 被回收/重开时，
+// 内存里的电台态会丢，但备份还在，启动时据此把原列表找回来（否则用户原列表被永久覆盖）。
+
+// 读取电台备份；结构不对（没有 playlist 数组）时返回 null，按"没有备份"处理
+export function getRadioBackup() {
+  try {
+    const backup = JSON.parse(localStorage.getItem(KEYS.RADIO_BACKUP) || 'null')
+    return Array.isArray(backup?.playlist) ? backup : null
+  } catch {
+    return null
+  }
+}
+
+// 保存电台备份；backup 为 { playlist, index, song, playMode }
+export function saveRadioBackup(backup) {
+  try {
+    localStorage.setItem(KEYS.RADIO_BACKUP, JSON.stringify(backup))
+  } catch { /* 存储不可用或超出配额：忽略，退出电台时仍能用内存里的备份还原 */ }
+}
+
+// 清除电台备份：退出电台还原后、或用户主动换掉播放列表后调用
+export function clearRadioBackup() {
+  try {
+    localStorage.removeItem(KEYS.RADIO_BACKUP)
   } catch { /* 存储不可用则忽略 */ }
 }
 

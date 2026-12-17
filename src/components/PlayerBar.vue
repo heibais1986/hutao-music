@@ -1835,6 +1835,8 @@ function showRadioToast(msg) {
 
 async function onRadio() {
   if (!store.currentSong) return
+  // 正在生成电台时不再重复触发（store 侧已按代次丢弃旧请求，这里只是避免无谓的请求）
+  if (store.radioLoadingId) return
   // 电台开始后当前播放的歌就是种子歌，标题在播放前先取一份，避免中途切歌导致文案对不上
   const seedTitle = store.currentSong.title
   const res = await store.startRadio(store.currentSong)

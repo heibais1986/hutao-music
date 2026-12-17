@@ -133,6 +133,8 @@ export async function searchArtists(keyword) {
 // 注意：该接口一次只给一批（5 首左右），电台靠「种子漂移」续播——
 // 把这一批里的歌当下一轮种子再来一次，没有分页参数。
 // 返回 { songs, seed, source }，source 为 simi（相似推荐）/ artist（同歌手兜底）/ none（取不到）。
+// 网络失败/超时会**抛出**而不是返回空数组：调用方必须能区分「真的挖不到更多」与「这次没拉成」，
+// 否则一次网络抖动就会被当成枯竭，电台再也不续拉（队列只剩同一批歌循环）。
 export async function fetchSimilarSongs(seed) {
   const params = new URLSearchParams()
   if (seed?.platform) params.set('platform', seed.platform)
@@ -152,10 +154,18 @@ export async function fetchSimilarSongs(seed) {
       songs.forEach(s => { if (s) s.cover = toAbsolute(s.cover) })
       return { songs, seed: json.data?.seed || null, source: json.data?.source || 'none' }
     }
+    // 服务端明确答复「取不到」（非网络问题）：按空结果处理，交给调用方判定是否枯竭
     return { songs: [], seed: null, source: 'none' }
   } catch (e) {
     console.warn('相似歌曲获取失败:', e.message)
-    return { songs: [], seed: null, source: 'none' }
+    // 抛出而非吞掉：调用方据此保留重试，而不是把电台标记为已枯竭。
+    // 原始 message 是浏览器英文（Failed to fetch / The user aborted a request），
+    // 会原样弹给用户，这里统一换成中文；name 保留，调用方仍能区分超时与断网。
+    const err = new Error(
+      e?.name === 'AbortError' ? '网络较慢，电台生成超时，请重试' : '网络异常，电台启动失败，请检查网络后重试'
+    )
+    err.name = e?.name || 'Error'
+    throw err
   } finally {
     clearTimeout(timer)
   }

@@ -17,8 +17,8 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
-import { usePlayerStore } from '../stores/player'
+import { ref, computed, onUnmounted } from 'vue'
+import { usePlayerStore, radioSeedKey } from '../stores/player'
 
 const props = defineProps({
   // 电台种子歌：需要 title/artist；网易云的歌会带上 platformId
@@ -28,8 +28,12 @@ const props = defineProps({
 const store = usePlayerStore()
 
 // idle=可开启 loading=生成中 error=失败（短暂显示后复位可重试）
-const state = ref('idle')
+// loading 态取自 store 的 radioLoadingId：同一首歌可能在歌曲卡/排行榜行同时出现，
+// 各组件自维护一份本地 state 会让状态互相看不见（一个在转圈、另一个还能点，点了只会被 store 拒掉）
+const failed = ref(false)
 let resetTimer = null
+const seedKey = computed(() => radioSeedKey(props.song))
+const state = computed(() => (store.radioLoadingId === seedKey.value ? 'loading' : (failed.value ? 'error' : 'idle')))
 // 当前这首歌是不是电台的起点（电台进行中时高亮，让用户知道电台从哪首起播）
 const isOrigin = computed(() => store.radio.active && store.radio.origin?.id === props.song.id)
 const title = computed(() => {
@@ -44,16 +48,16 @@ const title = computed(() => {
 // 开启电台：拉一批相似歌曲替换播放队列并立即起播
 async function onClick() {
   if (state.value === 'loading') return
-  state.value = 'loading'
+  failed.value = false
   const res = await store.startRadio(props.song)
-  if (res.ok) {
-    state.value = 'idle'
-    return
-  }
-  state.value = 'error'
+  if (res.ok) return
+  failed.value = true
   clearTimeout(resetTimer)
-  resetTimer = setTimeout(() => { if (state.value === 'error') state.value = 'idle' }, 2500)
+  resetTimer = setTimeout(() => { failed.value = false }, 2500)
 }
+
+// 组件卸载（列表滚动回收/切路由）时清掉定时器，避免定时器悬着
+onUnmounted(() => clearTimeout(resetTimer))
 </script>
 
 <style scoped>
