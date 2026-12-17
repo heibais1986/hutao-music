@@ -1412,7 +1412,9 @@ function setupMediaSession() {
       navigator.mediaSession.setActionHandler('nexttrack', () => store.playNext())
       navigator.mediaSession.setActionHandler('previoustrack', () => store.playPrev())
     } catch { /* 个别平台不支持个别 action，忽略 */ }
-    watch(() => [store.currentSong, store.isPlaying], update)
+    // cover 也要进依赖：设备媒体库的封面是异步回填的，歌曲对象不变但封面变了，
+    // 不监听这个属性锁屏/媒体会话的 artwork 不会刷新
+    watch(() => [store.currentSong, store.currentSong?.cover, store.isPlaying], update)
   }
   // Android 原生播控桥：Capacitor 的 WebView 不桥接 mediaSession，
   // 需要把同样的状态推给前台服务，才能显示带 上一首/播放暂停/下一首 的 MediaStyle 通知
@@ -1563,7 +1565,9 @@ function setupNativeMedia() {
   })
   // 切歌/播放暂停/时长就绪都是关键状态变化，立即刷新通知（进度由 timeupdate 顺带低频同步）
   // duration 入 watch：audio loadedmetadata 后原生才拿得到总时长，锁屏进度条与原子岛需要它
-  watch(() => [store.currentSong, store.isPlaying, store.duration], pushNativeState)
+  // cover 进依赖：设备歌曲封面异步回填后按 id patch 进队列/当前歌曲，
+  // 歌曲引用没变，不监听 cover 通知栏与锁屏就不会换成真封面（nativeUpdateState 内部有签名节流）
+  watch(() => [store.currentSong, store.currentSong?.cover, store.isPlaying, store.duration], pushNativeState)
   // 歌词页设置面板切换「原子岛」开关后广播该事件：开关值已进入推送签名，立即重推即可生效
   window.addEventListener('hutao-native-refresh', pushNativeState)
   pushNativeState()

@@ -126,7 +126,9 @@
                 @click="playDevice(song)"
               >
                 <div class="local-cover">
-                  <img v-if="song.cover" :src="song.cover" :alt="song.title" loading="lazy" @error="e => e.target.style.display = 'none'" />
+                  <!-- 封面加载失败改为清空 cover 走占位分支：直接改 DOM 的 display:none 会让
+                       之后异步回填的真封面一直被隐藏（Vue 不会 patch 未绑定的内联样式） -->
+                  <img v-if="song.cover" :src="song.cover" :alt="song.title" loading="lazy" @error="onDeviceCoverError(song)" />
                   <span v-else class="cover-note">&#x266B;</span>
                   <span class="cover-play">&#x25B6;</span>
                   <!-- 正在播放的小音柱 -->
@@ -427,8 +429,9 @@ async function doScanDevice() {
     }
     deviceSongs.value = res.items
     lastScanAt.value = Date.now()
-    // 封面异步补：MediaStore 里大多没有专辑图，改为从音频文件内嵌图里取，取到再回填
-    loadDeviceArt(deviceSongs.value)
+    // 封面异步补：MediaStore 里大多没有专辑图，改为从音频文件内嵌图里取，取到再回填。
+    // 回填时按 id 同步进播放队列，避免「播放全部」的快照一直用空封面（通知栏/锁屏/续播）
+    loadDeviceArt(deviceSongs.value, (song, cover) => store.patchSongMeta(song.id, { cover }))
     if (res.error) console.warn('扫描设备音乐库出错：', res.error)
   } catch (e) {
     console.warn('扫描设备音乐库失败：', e)
@@ -447,9 +450,19 @@ function playDevice(song) {
   store.playSong(song)
 }
 
+// 设备封面加载失败：清掉失效的 albumart 地址回到 ♫ 占位，后续回填真封面时 v-if 会重建 img。
+// 不能直接改 DOM 的 display:none：Vue 不会 patch 未绑定的内联样式，异步回填的封面会一直被隐藏。
+// 已回填内嵌封面（artReady）的歌忽略旧图迟到的 error，避免把新封面误清掉。
+function onDeviceCoverError(song) {
+  if (song.artReady) return
+  song.cover = ''
+}
+
 function playAllDevice() {
   if (!deviceSongs.value.length) return
   playingDevice.value = true
+  // 浅拷贝出普通对象快照，避免 store 持有页面列表的响应式代理；
+  // 封面随后由 loadDeviceArt 的回调经 patchSongMeta 按 id 同步回队列
   store.playAll(deviceSongs.value.map(s => ({ ...s })))
   setTimeout(() => { playingDevice.value = false }, 350)
 }

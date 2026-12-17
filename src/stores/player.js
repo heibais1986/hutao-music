@@ -485,6 +485,33 @@ export const usePlayerStore = defineStore('player', () => {
     persistPlayback()
   }
 
+  /**
+   * 把异步补齐的歌曲元信息（目前是设备媒体库的内嵌封面）同步回播放队列与当前歌曲。
+   * 「播放全部」时队列是设备歌曲的快照，扫描列表后续回填的封面不会自动流到队列，
+   * 通知栏/锁屏与重启续播都会一直用旧的空封面，所以这里按 id 统一 patch 并立即落盘。
+   * @param {string|number} id 歌曲 id（设备歌曲形如 media:123）
+   * @param {Object} patch 要合并的字段，只允许元信息类字段
+   */
+  function patchSongMeta(id, patch) {
+    if (id == null || !patch) return
+    let changed = false
+    for (const s of playlist.value) {
+      if (s?.id !== id) continue
+      Object.assign(s, patch)
+      changed = true
+    }
+    // 从会话恢复时 currentSong 可能是独立对象，队列里没有同 id 也要单独更新
+    if (currentSong.value?.id === id) {
+      Object.assign(currentSong.value, patch)
+      changed = true
+    }
+    if (!changed) return
+    // 只改元信息不动列表结构，随机队列的 key 基于 id，无需重建
+    savePlaylist(playlist.value)
+    // 有当前歌才续写会话：没有当前歌时不该由一次元信息 patch 去清播放会话
+    if (currentSong.value) persistPlayback()
+  }
+
   // 通知收藏列表变更（首页据此刷新"我的喜欢"）
   function touchFavVersion() {
     favVersion.value++
@@ -614,7 +641,7 @@ export const usePlayerStore = defineStore('player', () => {
     rawLyrics, rawTransLyrics, currentLyricIndex, desktopLyrics, showLyricsPanel, seekTime, favVersion, dlVersion,
     radio, radioLoadingId,
     playSong, togglePlay, playNext, playPrev, peekNextSong, addToPlaylist, removeFromPlaylist,
-    clearPlaylist, setVolume, togglePlayMode, togglePlaylist, closePlaylist, playAll, touchFavVersion, touchDlVersion,
+    clearPlaylist, setVolume, togglePlayMode, togglePlaylist, closePlaylist, playAll, patchSongMeta, touchFavVersion, touchDlVersion,
     startRadio, stopRadio, maybeExtendRadio,
     persistPlayback
   }

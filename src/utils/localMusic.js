@@ -210,6 +210,8 @@ function toDeviceSong(item) {
     local: true,
     // content:// URI：播放时用 Capacitor.convertFileSrc 转成 http 地址
     localContentUri: item.contentUri || '',
+    // 标记是否已回填内嵌封面：用于忽略失效 albumart 迟到的 error 事件
+    artReady: false,
     source: 'device'
   }
 }
@@ -220,8 +222,11 @@ function toDeviceSong(item) {
  *
  * 不 await 完再返回：取图是逐首解析文件、比较慢，先把列表显示出来，封面取到再一张张补上。
  * 传入的要是响应式数组里的元素（代理对象），这样回填才能触发界面刷新。
+ * @param {Array} songs 扫描结果里的响应式歌曲数组
+ * @param {Function} onArt 可选回调 (song, coverUrl)：封面回填后同步给播放队列
+ *   （播放全部时队列是快照，不额外 patch 的话通知栏/锁屏封面会一直是空的）
  */
-export function loadDeviceArt(songs) {
+export function loadDeviceArt(songs, onArt) {
   const plugin = mediaLibraryPlugin()
   if (!plugin || !songs?.length) return
   const limit = 3
@@ -234,7 +239,13 @@ export function loadDeviceArt(songs) {
         // mediaId 传字符串：原生侧 PluginCall.getLong 只认 Long 类型，小整数会被解析成 Integer 取不到值
         const res = await plugin.art({ mediaId: String(song.mediaId) })
         const path = res?.path
-        if (path) song.cover = Capacitor.convertFileSrc(path)
+        if (!path) continue
+        const cover = Capacitor.convertFileSrc(path)
+        // 先打标记再放行：失效 albumart 迟到的 error 不能把刚回填的真封面清掉
+        song.artReady = true
+        song.cover = cover
+        // 队列里可能是同一首歌的普通对象快照，按 id 把封面同步过去
+        if (typeof onArt === 'function') onArt(song, cover)
       } catch { /* 取不到封面就保持占位图，不影响播放 */ }
     }
   }
