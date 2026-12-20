@@ -310,22 +310,26 @@ export async function getSongUrl(id, quality = 'standard') {
 // 否则 999000 只是回落到高音质，不视为有真无损
 export async function detectQualities(id) {
   const result = []
+  // 三档并发探测：串行时每档都要等满官方接口的 8s 超时（Worker 出口常常连不上网易云），
+  // 三档串起来要 24s，白白拖慢整首歌的取址；并发后只等最慢的那一档。
+  const probes = [
+    { q: 'lossless', br: 999000, needLevel: ['lossless', 'hires', 'jyeffect', 'jymaster'] },
+    { q: 'high', br: 320000 },
+    { q: 'standard', br: 128000 }
+  ]
   try {
-    const probes = [
-      { q: 'lossless', br: 999000, needLevel: ['lossless', 'hires', 'jyeffect', 'jymaster'] },
-      { q: 'high', br: 320000 },
-      { q: 'standard', br: 128000 }
-    ]
-    for (const p of probes) {
+    const settled = await Promise.allSettled(probes.map(async (p) => {
       const { data } = await axios.get(`https://music.163.com/api/song/enhance/player/url`, {
         headers: cookieHeaders,
         params: { ids: `[${id}]`, br: p.br },
         timeout: 8000
       })
       const u = data?.data?.[0]
-      if (u?.url && (!p.needLevel || p.needLevel.includes(u.level))) {
-        result.push(p.q)
-      }
+      if (u?.url && (!p.needLevel || p.needLevel.includes(u.level))) return p.q
+      return null
+    }))
+    for (const s of settled) {
+      if (s.status === 'fulfilled' && s.value) result.push(s.value)
     }
   } catch (e) {
     console.error('NetEase detect qualities error:', e.message)
@@ -343,15 +347,19 @@ export async function detectQualities(id) {
     { q: 'high', level: 'exhigh' },
     { q: 'standard', level: 'standard' }
   ]
-  for (const p of thirdPartyProbes) {
-    if (result.includes(p.q)) continue
+  // 两档同样并发：第三方线路各自 5s 超时，串起来要 10s
+  const settled = await Promise.allSettled(thirdPartyProbes.map(async (p) => {
+    if (result.includes(p.q)) return null
     try {
       const probeResult = await Promise.race([
         fetchWithFallback(qualityAwareApis, id, p.level),
         new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000))
       ])
-      if (probeResult?.url) result.push(p.q)
-    } catch {}
+      return probeResult?.url ? p.q : null
+    } catch { return null }
+  }))
+  for (const s of settled) {
+    if (s.status === 'fulfilled' && s.value) result.push(s.value)
   }
   // standard 是最低档，官方探测全挂时也要保证菜单里有默认档
   if (!result.includes('standard')) result.push('standard')

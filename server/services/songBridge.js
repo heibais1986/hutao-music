@@ -160,8 +160,13 @@ export async function resolveViaSongBridge(p) {
 
   try {
     return await withTimeout((async () => {
-      // 三平台并行搜索；任一平台反爬失败（如酷我偶发 418）不影响其他平台
-      const results = await Promise.allSettled(SEARCHERS.map(async (s) => {
+      // 桥接只在「换到别的平台」时才有意义：来源平台自己搜出来的同名歌多半还是 VIP
+      // （网易云 VIP 歌在网易云里搜到的还是同一首 VIP），白白耗掉一次取链时间，
+      // 所以先把来源平台从搜索列表里剔掉。
+      const searchers = SEARCHERS.filter(s => s.platform !== p.platform)
+      if (!searchers.length) return null
+      // 多平台并行搜索；任一平台反爬失败（如酷我偶发 418）不影响其他平台
+      const results = await Promise.allSettled(searchers.map(async (s) => {
         const list = await withTimeout(s.search(keyword), SEARCH_TIMEOUT_MS, `${s.platform} search`)
         return (list || []).map(s.map)
       }))

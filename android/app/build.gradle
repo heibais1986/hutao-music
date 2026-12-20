@@ -7,6 +7,7 @@ android {
         applicationId "com.hutao.music"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
+        // 1.7.14：修复单曲电台连播时偶发「暂时无法获取该歌曲」并跳歌：播放中途断线自动重新取址在原位置续播、取址失败自动重试一次、切歌直接用后台预取好的地址（不再长时间没声音）、正在播放的预缓存音频不再被提前回收；网易云 VIP 歌新增跨平台同曲换源兜底
         // 1.7.13：单曲电台改为「临时接管」：退出电台还原进入前的播放列表并回到原来的歌，电台中途关闭 App 重开后也按备份还原；修复网络失败被误判成"没有相似歌曲"导致电台不再续拉，以及电台中换种子失败后丢失退出入口
         // 1.7.12：修复「设备音乐库」封面显示：异步补齐的内嵌封面不再被加载失败隐藏，播放全部后通知栏与锁屏也同步显示真封面
         // 1.7.11：新增「设备音乐库」扫描（Android）：读取系统 MediaStore，把手机里已有的歌曲收进 App 直接播放，支持播放全部、进度拖动、通知栏/锁屏播控；只读不删，不改动手机里的文件
@@ -30,8 +31,8 @@ android {
         // 1.6.2：播放时预缓存下一首歌，切歌直接播放无需缓冲
         // 1.6.1：修复注册接口线上 500；修复暂停后通知栏点播放「响一下就停」
         // 1.6.0：注册登录 + 云端收藏同步 + 收藏歌曲服务器音频副本（源链接失效也能播放/下载）
-        versionCode 53
-        versionName "1.7.13"
+        versionCode 54
+        versionName "1.7.14"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

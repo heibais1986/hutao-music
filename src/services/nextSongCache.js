@@ -12,25 +12,56 @@ import { cloudAudioFor, cloudAudioUrl } from './audioCache'
 
 const CACHE_TTL = 5 * 60 * 1000
 
-// 当前缓存条目：{ id, quality, url, directUrl, blobUrl, cachedAt }
+// 待命条目（已下载好、还没交给播放器）：{ id, quality, url, directUrl, blobUrl, availableQualities, cachedAt }
 let entry = null
+// 正在使用中的条目：blob 地址交给 <audio> 后移到这里。
+// 必须与待命条目分开存放：回收 blob 地址不能碰正在播的那一份——
+// revokeObjectURL 掉正在用的 blob 会让媒体元素读不到数据，表现为「歌播到一半突然停住」。
+let used = null
 // 正在进行的预缓存：用 songId+quality 去重，避免切歌/重试重复下载整曲
 let inFlight = null
 
-// 缓存的音频地址是否可直接用于当前歌曲（按 id + 音质 + 时效性校验）
-export function getCachedAudioUrl(song, quality) {
-  if (!entry || !song || entry.id !== song.id || entry.quality !== quality) return ''
+// 命中预缓存条目：把待命条目移交给播放器使用。
+// songId + 音质双重校验，避免切音质后拿到别的音质缓存。
+// @param song 当前要播的歌曲
+// @param quality 当前音质档位
+// @returns {object|null} 缓存条目（含 blobUrl / availableQualities）；未命中返回 null
+export function getCachedAudioEntry(song, quality) {
+  if (!entry || !song || entry.id !== song.id || entry.quality !== quality) return null
   if (Date.now() - entry.cachedAt > CACHE_TTL) {
     releaseCache()
-    return ''
+    return null
   }
-  return entry.blobUrl
+  // 命中即移交：这份 blob 接下来会被 <audio> 直接使用，
+  // 不能再被后续预缓存回收，否则正在播的歌会被 revoke 打断
+  releaseUsedCache()
+  used = entry
+  entry = null
+  return used
 }
 
-// 释放当前缓存：切歌到非缓存歌曲、缓存过期或组件销毁时调用，回收 blob 内存
+// 只判断「有没有可用的预缓存」，不消耗它。
+// 预取任务启动前要用它去重：这里若用会消耗条目的取法（getCachedAudioEntry），
+// 会把条目移交给「正在使用」，下一首就白白拿不到自己那份缓存了。
+export function hasCachedAudio(song, quality) {
+  if (!entry || !song || entry.id !== song.id || entry.quality !== quality) return false
+  if (Date.now() - entry.cachedAt > CACHE_TTL) {
+    releaseCache()
+    return false
+  }
+  return true
+}
+
+// 释放待命条目：预缓存被新的条目替换、或组件销毁时调用，回收 blob 内存
 export function releaseCache() {
   if (entry?.blobUrl) URL.revokeObjectURL(entry.blobUrl)
   entry = null
+}
+
+// 释放正在使用的条目：切歌后旧歌已不再播放，此时才回收它的 blob 内存
+export function releaseUsedCache() {
+  if (used?.blobUrl) URL.revokeObjectURL(used.blobUrl)
+  used = null
 }
 
 // 已收藏歌曲走服务器副本，自带直链（抖音/汽水等）直接用，其余向后端解析播放地址；
@@ -64,11 +95,12 @@ async function fetchAudioBlob(url) {
  * @param song 播放列表中的下一首歌曲；本地歌曲/无 id 歌曲直接跳过
  * @param quality 当前音质档位，缓存按音质隔离，切档后需重新缓存
  * @param sources 可选的 { url, directUrl }：复用已预取的播放地址，省一次后端解析请求
+ * @param availableQualities 可选的可用音质列表：随条目一起存下，切歌时直接用，省一次探测请求
  */
-export async function prefetchNextAudio(song, quality, sources) {
+export async function prefetchNextAudio(song, quality, sources, availableQualities) {
   if (!song || song.local || song.id == null || !song.id) return
   // 已有同曲同音质缓存或正在下载时不重复启动
-  if (getCachedAudioUrl(song, quality) || inFlight?.key === `${song.id}|${quality}`) return
+  if (hasCachedAudio(song, quality) || inFlight?.key === `${song.id}|${quality}`) return
   const key = `${song.id}|${quality}`
   const task = (async () => {
     try {
@@ -89,6 +121,7 @@ export async function prefetchNextAudio(song, quality, sources) {
         id: song.id, quality,
         url: src.url, directUrl: src.directUrl,
         blobUrl: URL.createObjectURL(blob),
+        availableQualities: availableQualities || null,
         cachedAt: Date.now()
       }
     } catch {

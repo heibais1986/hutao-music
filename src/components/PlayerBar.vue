@@ -292,7 +292,7 @@ import { toAbsolute } from '../services/api'
 import { downloadSongToLocal, resolveLocalPlayUrl } from '../utils/localMusic'
 import { cloudAudioFor, cloudAudioUrl, ensureAudioCached } from '../services/audioCache'
 // 下一首预缓存：起播后后台下载下一首音频，切歌时直接命中本地 blob 地址实现秒切
-import { prefetchNextAudio, getCachedAudioUrl, releaseCache } from '../services/nextSongCache'
+import { prefetchNextAudio, getCachedAudioEntry, releaseCache, releaseUsedCache } from '../services/nextSongCache'
 // 睡眠定时：到点自动暂停；倒计时由模块统一维护，播放条只负责展示与暂停
 import { sleepActive, sleepMinutes, sleepRemainingLabel, sleepPresets, setSleepTimer, onSleepExpire } from '../utils/sleepTimer'
 import { initAudioGraph, enableSpectrumGraph, setGraphVolume, resumeAudio, setSpectrumActive, isGraphActive } from '../utils/spectrum'
@@ -606,11 +606,21 @@ function showPlayFailed() {
   // 播放地址失效不是可自动恢复的焦点中断，清掉续播标记避免失败后反复抢焦点
   clearInterruptionResume()
   playFailedToast.value = true
+  // 趁这 2 秒把下一首的地址与音频预取起来：跳过时能立刻接上，
+  // 不会「跳过去又再等一次取址」造成二次静默
+  prefetchNextUrl()
   playFailedTimer = setTimeout(() => {
     playFailedToast.value = false
     if (store.currentSong) store.playNext()
   }, 2000)
 }
+
+// 播放中断线后的重连预算：连续失败几次就放弃重连，改判「无法获取」并跳下一首。
+// 只统计「同一首歌播放过程中连接被切断」的次数，换歌时清零。
+const STREAM_RETRY_DELAYS = [600, 1500, 3000]
+const STREAM_MAX_RETRIES = 3
+let streamRetryAttempt = 0
+let streamRetryTimer = null
 
 // 1.0.8 直连加速：优先用后端返回的 CDN 直链（秒开），并记下同源代理地址作回退。
 // fallbackProxyUrl 非空 = 当前 src 是直链且尚未回退过；回退一次后置空避免死循环
@@ -644,6 +654,16 @@ function onAudioError() {
       return
     }
   }
+  // 已经播出一段后才报错 = 连接中途断开（网络抖动 / 直链过期），
+  // 先重新取址在原位置续播，不要直接判「无法获取」把正在听的歌跳掉。
+  // 单曲电台连播时最容易撞上这条：官方接口从 Worker 出口常 8s 超时、
+  // 第三方解析线路又随时会挂，一断就跳歌会让人以为电台坏了。
+  if (audio.currentTime > 0.5 && streamRetryAttempt < STREAM_MAX_RETRIES) {
+    // 这首歌之前已正常播过较长一段，说明是后来才断的，重置重试预算
+    if (audio.currentTime > 10) streamRetryAttempt = 0
+    retryStreamAfterError()
+    return
+  }
   if (!fallbackProxyUrl) {
     showPlayFailed()
     return
@@ -660,6 +680,29 @@ function onAudioError() {
   }, { once: true })
   // 回退地址同样先确认音频焦点，避免网络恢复时与通话/其他播放器抢声音。
   playAudio()
+}
+
+// 连接断开后的重连续播：重新向后端取一份地址（直链多半已经失效），
+// 并在原来的秒数继续播。重试期间不弹「无法获取」提示，
+// 连续失败到上限才交给 showPlayFailed 跳下一首。
+// @param delay 距上次失败的重试间隔（逐次拉长）
+function retryStreamAfterError() {
+  const song = store.currentSong
+  if (!song) {
+    showPlayFailed()
+    return
+  }
+  const delay = STREAM_RETRY_DELAYS[Math.min(streamRetryAttempt, STREAM_RETRY_DELAYS.length - 1)]
+  streamRetryAttempt++
+  if (streamRetryTimer) clearTimeout(streamRetryTimer)
+  streamRetryTimer = setTimeout(() => {
+    streamRetryTimer = null
+    // 重试期间可能已切歌或用户暂停，状态对不上就不再动播放器
+    if (!store.currentSong || store.currentSong.id !== song.id) return
+    if (!store.isPlaying) return
+    // 重新取址：forceRefresh 跳过失效直链与预取缓存，从原位置续播
+    loadSong(song, { resumeTime: store.currentTime, autoplay: true, forceRefresh: true })
+  }, delay)
 }
 
 function initAudio() {
@@ -1338,8 +1381,31 @@ function onEnded() {
 // 预取下一首播放地址：后台切歌时不发起网络请求，直接秒切，规避手机浏览器后台 JS 冻结
 // 同时缓存代理地址与直链：直链负责秒开，代理负责兜底。
 // CDN 直链带时效签名，缓存超过 5 分钟视为过期，播放时重新取址，避免长时间后台后下一首也放不出。
+// 缓存按音质隔离：用户中途切了音质，旧音质的地址不能拿来播。
 const NEXT_URL_TTL = 5 * 60 * 1000
-const nextUrlCache = { id: null, url: '', directUrl: '', cachedAt: 0 }
+const nextUrlCache = { id: null, quality: '', url: '', directUrl: '', availableQualities: null, cachedAt: 0 }
+
+// 取走后台预取好的播放地址：歌曲对得上、音质一致、且未过期才作数。
+// 命中后缓存作废，避免下一轮又拿到同一份已经过期的地址。
+// @param song 要播的歌曲
+// @returns {object|null} { url, directUrl, availableQualities }；未命中返回 null
+function takePrefetchedUrl(song) {
+  if (!song || nextUrlCache.id !== song.id) return null
+  if (nextUrlCache.quality !== quality.value) return null
+  if (!nextUrlCache.url || Date.now() - nextUrlCache.cachedAt >= NEXT_URL_TTL) return null
+  const hit = {
+    url: nextUrlCache.url,
+    directUrl: nextUrlCache.directUrl,
+    availableQualities: nextUrlCache.availableQualities
+  }
+  nextUrlCache.id = null
+  nextUrlCache.quality = ''
+  nextUrlCache.url = ''
+  nextUrlCache.directUrl = ''
+  nextUrlCache.availableQualities = null
+  nextUrlCache.cachedAt = 0
+  return hit
+}
 
 function getNextSong() {
   // 下一首是哪首由 store 统一预览：随机模式下就是洗牌队列的队首，
@@ -1360,20 +1426,24 @@ async function prefetchNextUrl() {
     return
   }
   // 地址缓存有效时直接复用；prefetchNextAudio 内部按 id+音质去重，不会重复下载整曲。
-  if (nextUrlCache.id === next.id && Date.now() - nextUrlCache.cachedAt < NEXT_URL_TTL) {
+  if (nextUrlCache.id === next.id && nextUrlCache.quality === quality.value
+      && Date.now() - nextUrlCache.cachedAt < NEXT_URL_TTL && nextUrlCache.url) {
     prefetchNextAudio(next, quality.value, {
       url: nextUrlCache.url,
       directUrl: nextUrlCache.directUrl
-    })
+    }, nextUrlCache.availableQualities)
     return
   }
   try {
-    const res = await getSongUrl(next, quality.value)
+    // 一并探测可用音质：切歌时直接复用这份结果，省掉切歌瞬间的一次探测往返。
+    const res = await getSongUrl(next, quality.value, true)
     // 只在成功时同时写 id 与 url：失败时若单独清 url 会把上一轮有效缓存作废（原实现的笔误）
     if (res.url) {
       nextUrlCache.id = next.id
+      nextUrlCache.quality = quality.value
       nextUrlCache.url = res.url
       nextUrlCache.directUrl = res.directUrl || ''
+      nextUrlCache.availableQualities = res.availableQualities || null
       nextUrlCache.cachedAt = Date.now()
     }
   } catch { /* 预取失败不影响正常播放 */ }
@@ -1382,7 +1452,7 @@ async function prefetchNextUrl() {
     prefetchNextAudio(next, quality.value, {
       url: nextUrlCache.url,
       directUrl: nextUrlCache.directUrl
-    })
+    }, nextUrlCache.availableQualities)
   }
 }
 
@@ -1596,6 +1666,9 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
   pauseAudioInternally()
   audio.removeAttribute('src')
   audio.load()
+  // 旧歌的预缓存 blob 到这里才真正没人用了（媒体元素已换源），此时回收它的内存。
+  // 提前回收会让正在播的那份 blob 失效，表现为「歌播到一半突然停住」。
+  releaseUsedCache()
   if (localBlobUrl) {
     URL.revokeObjectURL(localBlobUrl)
     localBlobUrl = ''
@@ -1635,7 +1708,16 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
     const embedded = toAbsolute(song.audioUrl || song.sourceUrl || '')
     const cloud = cloudAudioFor(song, quality.value)
 
-    if (cloud && !forceRefresh) {
+    // 1) 下一首整曲预缓存命中：直接用本地 blob 播放，跳过 CDN 解析与缓冲。
+    //    电台连播时下一首几乎都会命中这份缓存。原实现是「先解析地址、再被 blob 覆盖」，
+    //    白等一次网络往返（Worker 出口的网易云官方接口常 8s 超时），
+    //    表现为「切歌后长时间没声音、然后才突然响起」。
+    const cached = !forceRefresh ? getCachedAudioEntry(song, quality.value) : null
+    if (cached) {
+      url = cached.blobUrl
+      direct = ''
+      if (cached.availableQualities?.length) availableQualities.value = cached.availableQualities
+    } else if (cloud && !forceRefresh) {
       // 已固化到服务器：直接加载副本，不再解析会失效的第三方直链。
       // 播放、拖动进度（Range）、下载都由这份副本承担。
       url = cloudAudioUrl(cloud)
@@ -1643,51 +1725,40 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
       cloudRetryPending = true
       // 副本只对应固化时的那一档音质，切换到其它档位会重新走解析链并按需再固化
       availableQualities.value = [quality.value]
-    } else if (forceRefresh || !embedded) {
-      // 恢复/重试时优先重新取址；正常切歌若歌曲自带直链则沿用，保持秒开。
-      const res = await getSongUrl(song, quality.value, true)
-      if (seq !== loadSeq) return
-      availableQualities.value = res.availableQualities || ['standard']
-      if (!availableQualities.value.includes(quality.value)) {
-        const prefer = ['lossless', 'high', 'standard'].find(q => availableQualities.value.includes(q))
-        if (prefer && prefer !== quality.value) {
-          quality.value = prefer
-          const r2 = await getSongUrl(song, prefer)
-          if (seq !== loadSeq) return
-          url = r2.url
-          direct = r2.directUrl
+    } else if (!forceRefresh && embedded) {
+      // 歌曲自带直链（抖音/汽水等）：沿用，保持秒开
+      url = embedded
+    } else {
+      // 2) 后台预取的播放地址：命中且未过期就直接用，切歌时不必再等一次取址往返
+      const pre = !forceRefresh ? takePrefetchedUrl(song) : null
+      if (pre) {
+        url = pre.url
+        direct = pre.directUrl
+        if (pre.availableQualities?.length) availableQualities.value = pre.availableQualities
+      } else {
+        // 3) 现场取址：恢复/重试时优先重新取址（直链可能已过期）
+        const res = await getSongUrl(song, quality.value, true)
+        if (seq !== loadSeq) return
+        availableQualities.value = res.availableQualities || ['standard']
+        if (!availableQualities.value.includes(quality.value)) {
+          const prefer = ['lossless', 'high', 'standard'].find(q => availableQualities.value.includes(q))
+          if (prefer && prefer !== quality.value) {
+            quality.value = prefer
+            const r2 = await getSongUrl(song, prefer)
+            if (seq !== loadSeq) return
+            url = r2.url
+            direct = r2.directUrl
+          } else {
+            url = res.url
+            direct = res.directUrl
+          }
         } else {
           url = res.url
           direct = res.directUrl
         }
-      } else {
-        url = res.url
-        direct = res.directUrl
       }
       // 后端暂时取不到时，自带直链仍可能有效，作为兜底而不是直接判失败。
       if (!url && embedded) url = embedded
-    } else {
-      url = embedded
-    }
-
-    // 预取缓存只在正常切歌且未命中自带直链时使用，并检查时效，过期则重新取址。
-    if (!cloud && !url && !forceRefresh && nextUrlCache.id === song.id && nextUrlCache.url
-        && Date.now() - nextUrlCache.cachedAt < NEXT_URL_TTL) {
-      url = nextUrlCache.url
-      direct = nextUrlCache.directUrl
-      nextUrlCache.id = null
-      nextUrlCache.url = ''
-      nextUrlCache.directUrl = ''
-      nextUrlCache.cachedAt = 0
-    }
-    // 下一首整曲预缓存命中：直接用本地 blob 播放，跳过 CDN 解析与缓冲。
-    // 仅用于正常切歌；强刷（后台恢复/失败重试）需要重新取址，不用可能过期的 blob。
-    if (!forceRefresh) {
-      const cachedBlob = getCachedAudioUrl(song, quality.value)
-      if (cachedBlob) {
-        url = cachedBlob
-        direct = ''
-      }
     }
     if (!cloud && url && !direct && url.startsWith('https://') && !url.includes('/api/proxy/')) {
       // 后端未提供 directUrl 但地址本身是 https 跨域直链：包装同源代理作回退。
@@ -1747,6 +1818,9 @@ async function loadSong(song, { resumeTime = 0, autoplay = true, forceRefresh = 
 watch(() => store.currentSong, (song) => {
   // 用户切歌/清空列表时，上一首的中断续播任务立即失效
   clearInterruptionResume()
+  // 换歌即重置「连接断开重连」的预算：新的一首歌重新算
+  streamRetryAttempt = 0
+  if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = null }
   loadSong(song, { autoplay: true })
 }, { immediate: true })
 
@@ -2020,11 +2094,14 @@ onUnmounted(() => {
   clearInterruptionResume()
   if (isNativeApp()) nativeSetPlaybackActive(false)
   if (playFailedTimer) clearTimeout(playFailedTimer)
+  // 连接断开后的重连定时器同样要清：回调里会碰已销毁的播放器
+  if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = null }
   if (unwatchHeadset) { unwatchHeadset(); unwatchHeadset = null }
   // 组件销毁前保存进度，避免路由切换/WebView 重载丢失续播位置。
   saveProgressOnHide()
-  // 回收预缓存的 blob 地址，避免路由切换后残留内存占用。
+  // 回收预缓存的 blob 地址，避免路由切换后残留内存占用（待命 + 正在使用两份都回收）。
   releaseCache()
+  releaseUsedCache()
   // 注销睡眠定时到期回调，避免组件销毁后残留闭包引用。
   onSleepExpire(null)
   // 移除原生播控命令入口，避免残留回调引用已销毁组件

@@ -177,6 +177,9 @@ export async function fetchSimilarSongs(seed) {
 //   url      = /api/proxy/audio 同源代理地址（可靠但慢，穿透 Cloudflare 仅 ~17KB/s，作回退）
 //   directUrl= 秒开的 CDN 直链（~6MB/s，优先使用；无 CORS 顾虑，前端设了 crossOrigin）
 //   directUrl 为 null 表示该地址只适合走代理（http 混合内容 / 证书异常 / 已代理相对路径）
+// 取址失败会重试一次：解析链里网易云官方接口从 Worker 出口经常 8s 超时、
+// 第三方解析线路又随时会集体抽风，一次失败不代表这首歌放不了，
+// 直接判失败会让电台连播时莫名把歌跳掉。
 export async function getSongUrl(song, quality = 'standard', detect = false) {
   // 第三方搜索的歌曲：id 是第三方 ID，platformId 是官方 ID（用于歌词）
   // 播放时需要告诉后端使用第三方 API，但播放地址需要用官方 ID 获取
@@ -206,22 +209,6 @@ export async function getSongUrl(song, quality = 'standard', detect = false) {
     durationMs: song.durationMs
   }
 
-  // App 内优先直连解析（绕过 Cloudflare Worker，见 platformSongUrl.js），
-  // 失败时回退服务端接口；返回结构两条路完全一致。
-  if (isNativePlatform()) {
-    try {
-      const direct = await fetchSongUrlDirect(songParams)
-      if (direct && direct.url) {
-        // 直连层返回的代理回退地址已带服务端域名（绝对地址），
-        // directUrl 是 https CDN 直链，播放器优先直连、失败回退代理
-        if (detect) return { url: direct.url, directUrl: direct.directUrl || '', availableQualities: direct.availableQualities || ['standard'] }
-        return { url: direct.url, directUrl: direct.directUrl || '' }
-      }
-    } catch (e) {
-      console.warn('Direct song url failed:', e.message)
-    }
-  }
-
   const params = new URLSearchParams({
     platform: reqPlatform,
     id: songId
@@ -243,20 +230,48 @@ export async function getSongUrl(song, quality = 'standard', detect = false) {
   if (song.album) params.set('album', song.album)
   if (song.durationMs) params.set('durationMs', String(song.durationMs))
 
-  try {
-    const res = await apiFetch(`${API_BASE}/song/url?${params}`)
-    const json = await res.json()
-    if (json.code === 200 && json.data?.url) {
-      // 代理地址与直链都要转绝对：APK 里 WebView origin 是本地，相对路径无法加载
-      const url = toAbsolute(json.data.url)
-      const directUrl = json.data.directUrl ? toAbsolute(json.data.directUrl) : ''
-      // 统一返回对象结构，调用方取 url / directUrl；detect 时附带可用音质列表
-      if (detect) return { url, directUrl, availableQualities: json.data.availableQualities || ['standard'] }
-      return { url, directUrl }
+  // 单次取址：App 内先直连解析（绕过 Cloudflare Worker），失败再走服务端接口
+  async function resolveOnce() {
+    // App 内优先直连解析（绕过 Cloudflare Worker，见 platformSongUrl.js），
+    // 失败时回退服务端接口；返回结构两条路完全一致。
+    if (isNativePlatform()) {
+      try {
+        const direct = await fetchSongUrlDirect(songParams)
+        if (direct && direct.url) {
+          // 直连层返回的代理回退地址已带服务端域名（绝对地址），
+          // directUrl 是 https CDN 直链，播放器优先直连、失败回退代理
+          if (detect) return { url: direct.url, directUrl: direct.directUrl || '', availableQualities: direct.availableQualities || ['standard'] }
+          return { url: direct.url, directUrl: direct.directUrl || '' }
+        }
+      } catch (e) {
+        console.warn('Direct song url failed:', e.message)
+      }
     }
-  } catch (e) {
-    console.warn('Get song URL failed:', e.message)
+
+    try {
+      const res = await apiFetch(`${API_BASE}/song/url?${params}`)
+      const json = await res.json()
+      if (json.code === 200 && json.data?.url) {
+        // 代理地址与直链都要转绝对：APK 里 WebView origin 是本地，相对路径无法加载
+        const url = toAbsolute(json.data.url)
+        const directUrl = json.data.directUrl ? toAbsolute(json.data.directUrl) : ''
+        // 统一返回对象结构，调用方取 url / directUrl；detect 时附带可用音质列表
+        if (detect) return { url, directUrl, availableQualities: json.data.availableQualities || ['standard'] }
+        return { url, directUrl }
+      }
+    } catch (e) {
+      console.warn('Get song URL failed:', e.message)
+    }
+    return null
   }
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await resolveOnce()
+    if (res?.url) return res
+    // 第一次没取到：等一下再试一次（上游接口/第三方线路常有短暂抖动）
+    if (attempt === 0) await new Promise(r => setTimeout(r, 600))
+  }
+
   // 拿不到真实音频时返回空，由播放器提示"无法获取"并跳下一首，不再回退 demo
   if (detect) return { url: null, directUrl: '', availableQualities: ['standard'] }
   return { url: null, directUrl: '' }

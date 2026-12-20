@@ -165,10 +165,12 @@ router.get('/url', async (req, res) => {
         if (lxUrl) url = lxUrl
       } catch { /* lx 解析失败继续走后续兜底 */ }
     }
-    // 酷狗 / 咪咕 VIP 的最后兜底：本平台官方与第三方均拿不到完整版时，
+    // 酷狗 / 咪咕 / 网易云 VIP 的最后兜底：本平台官方与第三方均拿不到完整版时，
     // 用歌名 + 歌手在 QQ / 网易云 / 酷我找同曲原版直链（严格匹配，见 songBridge.js）。
+    // 网易云的 VIP 歌匿名取不到直链（官方接口需登录，第三方解析线路又经常集体抽风），
+    // 单曲电台连播时最容易撞上「无法获取」，用别的平台的同曲原版顶上，保证连播不断流。
     // 其余平台已有可用解析链，不启用桥接，避免无谓的搜索请求与误换源风险。
-    if (!url && ['酷狗音乐', '咪咕音乐'].includes(platform) && title) {
+    if (!url && ['酷狗音乐', '咪咕音乐', '网易云音乐'].includes(platform) && title) {
       try {
         const bridgeUrl = await resolveViaSongBridge({ platform, title, artist, durationMs })
         if (bridgeUrl) url = bridgeUrl

@@ -169,9 +169,10 @@ export async function fetchSongUrlDirect(p) {
     } catch { /* lx 解析失败继续走后续兜底 */ }
   }
 
-  // 酷狗 / 咪咕 VIP 的最后兜底：App 内直连其他平台找同曲原版直链，
-  // 与服务端 / Worker 保持一致（严格匹配，见 server/services/songBridge.js）
-  if (!url && ['酷狗音乐', '咪咕音乐'].includes(p.platform) && p.title) {
+  // 酷狗 / 咪咕 / 网易云 VIP 的最后兜底：App 内直连其他平台找同曲原版直链，
+  // 与服务端 / Worker 保持一致（严格匹配，见 server/services/songBridge.js）。
+  // 网易云 VIP 歌匿名取不到直链，电台连播时最容易撞上「无法获取」，这里用别的平台顶上。
+  if (!url && ['酷狗音乐', '咪咕音乐', '网易云音乐'].includes(p.platform) && p.title) {
     try {
       const bridgeUrl = await resolveViaSongBridge({
         platform: p.platform,
