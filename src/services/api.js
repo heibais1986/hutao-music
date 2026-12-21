@@ -177,10 +177,11 @@ export async function fetchSimilarSongs(seed) {
 //   url      = /api/proxy/audio 同源代理地址（可靠但慢，穿透 Cloudflare 仅 ~17KB/s，作回退）
 //   directUrl= 秒开的 CDN 直链（~6MB/s，优先使用；无 CORS 顾虑，前端设了 crossOrigin）
 //   directUrl 为 null 表示该地址只适合走代理（http 混合内容 / 证书异常 / 已代理相对路径）
-// 取址失败会重试一次：解析链里网易云官方接口从 Worker 出口经常 8s 超时、
+// 取址失败会重试一次（retries 可调，默认 1）：解析链里网易云官方接口从 Worker 出口经常 8s 超时、
 // 第三方解析线路又随时会集体抽风，一次失败不代表这首歌放不了，
 // 直接判失败会让电台连播时莫名把歌跳掉。
-export async function getSongUrl(song, quality = 'standard', detect = false) {
+// 已有外层重试预算的调用方（如断线重连）可传 0，避免两层重试相乘拉长静默。
+export async function getSongUrl(song, quality = 'standard', detect = false, retries = 1) {
   // 第三方搜索的歌曲：id 是第三方 ID，platformId 是官方 ID（用于歌词）
   // 播放时需要告诉后端使用第三方 API，但播放地址需要用官方 ID 获取
   const isThirdParty = song.isThirdParty
@@ -265,11 +266,12 @@ export async function getSongUrl(song, quality = 'standard', detect = false) {
     return null
   }
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  // 最多执行 retries + 1 次取址：默认 1 次重试，retries=0 时只取一次
+  for (let attempt = 0; attempt <= retries; attempt++) {
     const res = await resolveOnce()
     if (res?.url) return res
     // 第一次没取到：等一下再试一次（上游接口/第三方线路常有短暂抖动）
-    if (attempt === 0) await new Promise(r => setTimeout(r, 600))
+    if (attempt < retries) await new Promise(r => setTimeout(r, 600))
   }
 
   // 拿不到真实音频时返回空，由播放器提示"无法获取"并跳下一首，不再回退 demo

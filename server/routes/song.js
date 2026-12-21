@@ -13,7 +13,7 @@ import { kuwoThirdPartyApis } from '../services/hutao-kuwo.js'
 import { kugouThirdPartyApis } from '../services/hutao-kugou.js'
 import { fetchWithFallback } from '../services/thirdPartyApis.js'
 import { resolveViaLxSource } from '../services/lxSource.js'
-import { resolveViaSongBridge } from '../services/songBridge.js'
+import { resolveViaSongBridge, BRIDGE_PLATFORMS } from '../services/songBridge.js'
 
 const router = Router()
 
@@ -170,7 +170,7 @@ router.get('/url', async (req, res) => {
     // 网易云的 VIP 歌匿名取不到直链（官方接口需登录，第三方解析线路又经常集体抽风），
     // 单曲电台连播时最容易撞上「无法获取」，用别的平台的同曲原版顶上，保证连播不断流。
     // 其余平台已有可用解析链，不启用桥接，避免无谓的搜索请求与误换源风险。
-    if (!url && ['酷狗音乐', '咪咕音乐', '网易云音乐'].includes(platform) && title) {
+    if (!url && BRIDGE_PLATFORMS.includes(platform) && title) {
       try {
         const bridgeUrl = await resolveViaSongBridge({ platform, title, artist, durationMs })
         if (bridgeUrl) url = bridgeUrl

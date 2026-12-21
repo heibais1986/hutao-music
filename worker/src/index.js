@@ -29,7 +29,7 @@ import { searchWithThirdParty } from '../../server/services/hutao-search.js'
 // 拉取社区维护的轻量音源脚本存入 D1，播放地址解析时在 Worker 内执行获取直链
 import { resolveViaLxSource, getLxSourceStatus, getLxSourceScript, updateLxSource } from './lxSource.js'
 // 跨平台同曲换源：复用 Node 版 services，Worker 端 axios 垫片已由 wrangler alias 提供
-import { resolveViaSongBridge } from '../../server/services/songBridge.js'
+import { resolveViaSongBridge, BRIDGE_PLATFORMS } from '../../server/services/songBridge.js'
 // 账号体系与云端收藏：D1 存储，路由契约与 Node 版 server/routes/account.js 一致
 import { registerAccountRoutes } from './account.js'
 // 收藏歌曲的云端音频副本：D1 元数据 + R2 对象，播放/下载不再依赖会失效的第三方直链
@@ -409,7 +409,7 @@ app.get('/api/song/url', async (c) => {
     //（严格匹配，见 server/services/songBridge.js），与 Express / App 直连层行为一致。
     // 网易云 VIP 歌匿名取不到直链（官方接口需登录、第三方线路随时会挂），
     // 单曲电台连播时最容易撞上「无法获取」，用别的平台的同曲原版顶上，保证连播不断流。
-    if (!url && ['酷狗音乐', '咪咕音乐', '网易云音乐'].includes(platform) && title) {
+    if (!url && BRIDGE_PLATFORMS.includes(platform) && title) {
       try {
         const bridgeUrl = await resolveViaSongBridge({ platform, title, artist, durationMs })
         if (bridgeUrl) url = bridgeUrl

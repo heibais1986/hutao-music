@@ -31,7 +31,9 @@ import { isKnownPlaceholderUrl } from './lxAudioVerify.js'
 
 const SEARCH_TIMEOUT_MS = 8000
 const RESOLVE_TIMEOUT_MS = 7000
-const TOTAL_TIMEOUT_MS = 15000
+// 总预算 = 并行搜索上限(8s) + 并行候选解析上限(7s) 再留 3s 余量：
+// 候选改为并行后总耗时等于「最慢的那个候选」，不再随候选数线性增长
+const TOTAL_TIMEOUT_MS = 18000
 const MIN_MATCH_SCORE = 80
 const MAX_CANDIDATES = 6
 
@@ -85,6 +87,10 @@ function withTimeout(promise, ms, label) {
     new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timeout`)), ms))
   ])
 }
+
+// 启用跨平台桥接兜底的来源平台：这些平台匿名拿不到 VIP 完整版直链，改用别的平台同曲原版顶上。
+// 服务端（Express / Worker）与 App 直连层三处都引用这一份，避免各自维护白名单漏改。
+export const BRIDGE_PLATFORMS = ['酷狗音乐', '咪咕音乐', '网易云音乐']
 
 // 各平台搜索结果 → 统一候选结构。字段与 server/routes/song.js 取链时使用的参数保持一致
 const SEARCHERS = [
@@ -189,15 +195,22 @@ export async function resolveViaSongBridge(p) {
         return null
       }
 
-      for (const c of shortlist) {
-        let url = null
+      // 短名单候选并行解析、按分数顺序取第一个成功的：
+      // 原串行 for 时 QQ 候选要先等官方失败再逐条试第三方线路（单候选常 5~7s），
+      // 排在后面的酷我候选明明 3~5s 就能出链，却常被 15s 总预算截断成「无法获取」跳歌。
+      // 并行后总耗时≈最慢的一个候选（各自仍受 RESOLVE_TIMEOUT_MS 限制）。
+      const attempts = shortlist.map(async (c) => {
         try {
-          url = await withTimeout(resolveCandidate(c), RESOLVE_TIMEOUT_MS, `${c.platform} resolve`)
-        } catch { /* 单个候选解析失败，继续下一个 */ }
-        if (url && /^https?:\/\//i.test(url) && !isKnownPlaceholderUrl(url)) {
-          console.log(`[SongBridge] ${p.platform} VIP "${title}" -> ${c.platform} "${c.title}" / ${c.artist}`)
-          return url
-        }
+          const url = await withTimeout(resolveCandidate(c), RESOLVE_TIMEOUT_MS, `${c.platform} resolve`)
+          return (url && /^https?:\/\//i.test(url) && !isKnownPlaceholderUrl(url)) ? { c, url } : null
+        } catch { return null }
+      })
+      // 不用 Promise.any：要保留 shortlist 的分数优先级（高分候选优先），所以等全部结束再按序挑
+      const resolved = await Promise.all(attempts)
+      for (const hit of resolved) {
+        if (!hit) continue
+        console.log(`[SongBridge] ${p.platform} VIP "${title}" -> ${hit.c.platform} "${hit.c.title}" / ${hit.c.artist}`)
+        return hit.url
       }
       return null
     })(), TOTAL_TIMEOUT_MS, 'song bridge')

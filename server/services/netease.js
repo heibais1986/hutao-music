@@ -306,9 +306,33 @@ export async function getSongUrl(id, quality = 'standard') {
   return result?.url || null
 }
 
-// 探测歌曲实际可用的音质档位：无损需接口返回 level 为 lossless/hires，
+// 音质探测结果缓存：同一首歌 5 分钟内复用。
+// 预取下一首、切歌命中预取地址、断线重连都会对同一首歌重新取址，每次 detect=1 都要打
+// 3 档官方（Worker 出口常 8s 超时）+ 2 档第三方探测；不缓存时一套流程重复跑好几轮。
+// 上限内只在写入时清理过期条目，避免长驻 Worker 进程的内存无界增长。
+const DETECT_CACHE_TTL = 5 * 60 * 1000
+const DETECT_CACHE_MAX = 200
+const detectCache = new Map()
+
+// 探测歌曲实际可用的音质档位（带 5 分钟缓存）：无损需接口返回 level 为 lossless/hires，
 // 否则 999000 只是回落到高音质，不视为有真无损
 export async function detectQualities(id) {
+  const key = String(id)
+  const hit = detectCache.get(key)
+  if (hit && Date.now() - hit.at < DETECT_CACHE_TTL) return hit.list
+  const list = await detectQualitiesUncached(id)
+  detectCache.set(key, { list, at: Date.now() })
+  if (detectCache.size > DETECT_CACHE_MAX) {
+    const now = Date.now()
+    for (const [k, v] of detectCache) {
+      if (now - v.at >= DETECT_CACHE_TTL) detectCache.delete(k)
+    }
+  }
+  return list
+}
+
+// 实际探测逻辑（不走缓存）：官方 3 档 + 第三方 2 档并发探测
+async function detectQualitiesUncached(id) {
   const result = []
   // 三档并发探测：串行时每档都要等满官方接口的 8s 超时（Worker 出口常常连不上网易云），
   // 三档串起来要 24s，白白拖慢整首歌的取址；并发后只等最慢的那一档。
@@ -328,8 +352,13 @@ export async function detectQualities(id) {
       if (u?.url && (!p.needLevel || p.needLevel.includes(u.level))) return p.q
       return null
     }))
-    for (const s of settled) {
-      if (s.status === 'fulfilled' && s.value) result.push(s.value)
+    for (const [i, s] of settled.entries()) {
+      if (s.status === 'rejected') {
+        // allSettled 不会把单档失败再抛出来，这里不记日志的话整档超时会完全无迹可查
+        console.warn(`NetEase detect quality failed (${probes[i].q}):`, s.reason?.message || s.reason)
+        continue
+      }
+      if (s.value) result.push(s.value)
     }
   } catch (e) {
     console.error('NetEase detect qualities error:', e.message)
@@ -356,7 +385,11 @@ export async function detectQualities(id) {
         new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000))
       ])
       return probeResult?.url ? p.q : null
-    } catch { return null }
+    } catch (e) {
+      // 单档第三方探测失败：留档位与原因，避免「为什么没有高音质」无从排查
+      console.warn(`NetEase detect third-party quality failed (${p.q}):`, e?.message || e)
+      return null
+    }
   }))
   for (const s of settled) {
     if (s.status === 'fulfilled' && s.value) result.push(s.value)

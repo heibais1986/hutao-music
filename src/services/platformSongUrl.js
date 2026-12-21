@@ -19,7 +19,7 @@ import { kuwoThirdPartyApis } from '../../server/services/hutao-kuwo.js'
 import { kugouThirdPartyApis } from '../../server/services/hutao-kugou.js'
 import { fetchWithFallback } from '../../server/services/thirdPartyApis.js'
 import { resolveViaLxSource } from './lxMusicSource'
-import { resolveViaSongBridge } from '../../server/services/songBridge.js'
+import { resolveViaSongBridge, BRIDGE_PLATFORMS } from '../../server/services/songBridge.js'
 
 // 与 api.js 相同的服务端基地址：https 直链的代理回退地址指向它
 const API_ORIGIN = import.meta.env.VITE_API_BASE || ''
@@ -172,7 +172,7 @@ export async function fetchSongUrlDirect(p) {
   // 酷狗 / 咪咕 / 网易云 VIP 的最后兜底：App 内直连其他平台找同曲原版直链，
   // 与服务端 / Worker 保持一致（严格匹配，见 server/services/songBridge.js）。
   // 网易云 VIP 歌匿名取不到直链，电台连播时最容易撞上「无法获取」，这里用别的平台顶上。
-  if (!url && ['酷狗音乐', '咪咕音乐', '网易云音乐'].includes(p.platform) && p.title) {
+  if (!url && BRIDGE_PLATFORMS.includes(p.platform) && p.title) {
     try {
       const bridgeUrl = await resolveViaSongBridge({
         platform: p.platform,
