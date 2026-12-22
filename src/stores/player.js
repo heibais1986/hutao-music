@@ -8,11 +8,6 @@ import {
 } from '../utils/storage'
 import { fetchSimilarSongs } from '../services/api'
 
-// 收藏/历史改用 IndexedDB 后 addRecentPlay 为异步，播放流程不等待返回值，静默失败即可
-function recordRecent(song) {
-  addRecentPlay(song).catch(() => {})
-}
-
 // ---------- 随机播放：整列表洗牌，一轮之内每首歌恰好播一次 ----------
 // 旧做法每切一次歌都在「除当前歌曲外的 N-1 首」里等概率重抽，播过的歌并不会出局（有放回抽样），
 // 于是有的歌短时间内反复出现、有的歌很久都轮不到：N 首歌要切约 N·lnN 次才能都听到一遍。
@@ -123,6 +118,14 @@ export const usePlayerStore = defineStore('player', () => {
   const favVersion = ref(0)
   // 下载变更版本号：任意入口下载/删除本地歌曲后 +1，各列表据此刷新"已下载"标记
   const dlVersion = ref(0)
+  // 最近播放变更版本号：任意入口写入播放记录后 +1，首页/我的页据此刷新「最近播放」列表
+  const recentVersion = ref(0)
+
+  // 记录最近播放：收藏/历史改用 IndexedDB 后为异步，播放流程不等待返回值；
+  // 落盘成功后再通知界面刷新，避免列表读到还没写完的旧数据，失败静默即可
+  function recordRecent(song) {
+    addRecentPlay(song).then(() => { recentVersion.value++ }).catch(() => {})
+  }
 
   // 单曲电台状态：
   // active  是否处于电台模式（播放队列由电台流接管）
@@ -738,7 +741,7 @@ export const usePlayerStore = defineStore('player', () => {
   return {
     currentSong, playlist, currentIndex, isPlaying, volume, currentTime, duration,
     playMode,     showPlaylist, playModes, nextMode,
-    rawLyrics, rawTransLyrics, currentLyricIndex, desktopLyrics, showLyricsPanel, seekTime, favVersion, dlVersion,
+    rawLyrics, rawTransLyrics, currentLyricIndex, desktopLyrics, showLyricsPanel, seekTime, favVersion, dlVersion, recentVersion,
     radio, radioLoadingId,
     playSong, togglePlay, playNext, playPrev, peekNextSong, addToPlaylist, removeFromPlaylist,
     clearPlaylist, setVolume, togglePlayMode, togglePlaylist, closePlaylist, playAll, patchSongMeta, touchFavVersion, touchDlVersion,

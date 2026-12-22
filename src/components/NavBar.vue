@@ -75,7 +75,7 @@
               <circle cx="12" cy="12" r="9" />
               <polyline points="12 7 12 12 15.5 14" />
             </svg>
-            <span>历史播放</span>
+            <span>最近播放</span>
           </router-link>
           <button class="nav-link" :class="{ active: store.showPlaylist }" type="button" @click="store.togglePlaylist">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -172,13 +172,13 @@ async function refreshFavCount() {
 onMounted(refreshFavCount)
 watch(() => store.favVersion, refreshFavCount)
 
-// 首页 '/' 需要精确匹配；带 tab 参数时首页让位给「我的喜欢 / 历史播放」高亮
+// 首页 '/' 需要精确匹配；带 tab 参数时首页让位给「我的喜欢 / 最近播放」高亮
 function isNavActive(path) {
   if (path === '/') return route.path === '/' && !route.query.tab
   return route.path.startsWith(path)
 }
 
-// 「我的喜欢 / 历史播放」都挂在首页，用 query.tab 区分
+// 「我的喜欢 / 最近播放」都挂在首页，用 query.tab 区分
 // 只有地址栏明确带 tab 时才高亮，避免首页默认同时亮起两个入口
 function isLibraryActive(tab) {
   if (route.path !== '/') return false

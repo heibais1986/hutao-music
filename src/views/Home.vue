@@ -127,7 +127,7 @@
       </div>
     </section>
 
-    <!-- 我的喜欢 / 历史播放 -->
+    <!-- 我的喜欢 / 最近播放 -->
     <section class="library-section" ref="libraryRef">
       <div class="section-head">
         <div>
@@ -151,7 +151,7 @@
               <circle cx="12" cy="12" r="9" />
               <polyline points="12 7 12 12 15.5 14" />
             </svg>
-            历史播放
+            最近播放
             <span class="library-count">{{ recentPlays.length }}</span>
           </button>
         </div>
@@ -218,7 +218,7 @@ const route = useRoute()
 const router = useRouter()
 const store = usePlayerStore()
 
-// 首屏即按路由 query.tab 决定看「我的喜欢」还是「历史播放」，侧边栏入口才能直达
+// 首屏即按路由 query.tab 决定看「我的喜欢」还是「最近播放」，侧边栏入口才能直达
 const activeSection = ref(route.query.tab === 'recent' ? 'recent' : 'favorites')
 const recentPlays = ref([])
 const favoriteSongs = ref([])
@@ -244,7 +244,7 @@ async function refreshGuess() {
   }
 }
 
-// 切换「我的喜欢 / 历史播放」并同步到地址栏，刷新后仍停留在当前分区
+// 切换「我的喜欢 / 最近播放」并同步到地址栏，刷新后仍停留在当前分区
 function switchSection(section) {
   activeSection.value = section
   router.replace({ path: '/', query: section === 'recent' ? { tab: 'recent' } : {} })
@@ -253,7 +253,7 @@ function switchSection(section) {
 // 侧边栏点击不同入口时，同步切换首页分区
 watch(() => route.query.tab, (tab) => {
   activeSection.value = tab === 'recent' ? 'recent' : 'favorites'
-  // 从侧边栏进入「我的喜欢 / 历史播放」时直接滚到面板，避免还要手动找
+  // 从侧边栏进入「我的喜欢 / 最近播放」时直接滚到面板，避免还要手动找
   if (tab) scrollToLibrary()
 })
 
@@ -341,7 +341,7 @@ onMounted(async () => {
       }
     }).catch(() => {})
   ))
-  // 带 tab 参数进入（侧边栏「我的喜欢 / 历史播放」）时，数据加载完再定位到面板
+  // 带 tab 参数进入（侧边栏「我的喜欢 / 最近播放」）时，数据加载完再定位到面板
   if (route.query.tab) scrollToLibrary()
 })
 
@@ -354,6 +354,11 @@ async function refreshFavorites() {
 // 任意入口（播放条/榜单/歌曲卡）收藏变化时刷新"我的喜欢"列表
 watch(() => store.favVersion, async () => {
   favoriteSongs.value = await getFavorites()
+})
+
+// 播放记录写入成功后刷新「最近播放」，播放过程中停留在首页也能实时看到最新顺序
+watch(() => store.recentVersion, async () => {
+  try { recentPlays.value = await getRecentPlays() } catch { /* 读取失败保留旧列表，下次再试 */ }
 })
 </script>
 

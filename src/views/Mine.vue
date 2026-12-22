@@ -65,7 +65,7 @@
     <AuthDialog v-model="showAuth" @success="onAuthSuccess" />
 
     <div class="mine-panel">
-      <!-- 本地音乐 / 我的收藏 分区切换 -->
+      <!-- 本地音乐 / 最近播放 / 我的收藏 分区切换；手机与平板没有侧栏「我的音乐」入口，统一从这里进入 -->
       <div class="mine-tabs">
         <button class="mine-tab" :class="{ active: tab === 'local' }" @click="switchTab('local')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -75,6 +75,15 @@
           </svg>
           本地音乐
           <span class="mine-count">{{ downloads.length + deviceSongs.length }}</span>
+        </button>
+        <button class="mine-tab" :class="{ active: tab === 'recent' }" @click="switchTab('recent')">
+          <!-- 最近播放：与首页「最近播放」读同一份 IndexedDB 记录，补齐移动端入口 -->
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" />
+            <polyline points="12 7 12 12 15.5 14" />
+          </svg>
+          最近播放
+          <span class="mine-count">{{ recentPlays.length }}</span>
         </button>
         <button class="mine-tab" :class="{ active: tab === 'favorites' }" @click="switchTab('favorites')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -231,6 +240,28 @@
           <p v-if="downloads.length" class="local-tip">{{ storageTip }}</p>
         </template>
 
+        <!-- ===== 最近播放 ===== -->
+        <template v-else-if="tab === 'recent'">
+          <div v-if="recentPlays.length" class="list-head">
+            <span class="list-count">共 {{ recentPlays.length }} 首</span>
+            <button class="play-all-btn" :class="{ playing: playingAll }" @click="playAllRecent">&#x25B6; 播放全部</button>
+          </div>
+          <div v-if="recentPlays.length" class="fav-list">
+            <SongCard v-for="song in recentPlays" :key="song.id" :song="song" show-play @play="store.playSong" @fav-changed="refreshFavorites" />
+          </div>
+          <div v-else class="empty-state">
+            <div class="empty-icon-wrap">
+              <svg viewBox="0 0 24 24" class="empty-icon" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10" />
+                <polyline points="12 6 12 12 16 14" />
+              </svg>
+            </div>
+            <div class="empty-title">还没有播放记录</div>
+            <div class="empty-desc">现在播放一首歌，它会自动出现在这里，方便下次继续听</div>
+            <button class="empty-btn" @click="router.push('/charts')">去听排行榜</button>
+          </div>
+        </template>
+
         <!-- ===== 我的收藏 ===== -->
         <template v-else>
           <div v-if="favorites.length" class="list-head">
@@ -260,7 +291,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { usePlayerStore } from '../stores/player'
-import { getDownloads, getFavorites } from '../utils/storage'
+import { getDownloads, getFavorites, getRecentPlays } from '../utils/storage'
 import { deleteLocalSong, formatSize, isNativeApp, isIOS, isAndroidApp, scanDeviceMusic, openDeviceMusicSettings, loadDeviceArt } from '../utils/localMusic'
 import { platformColors } from '../data/platforms'
 import SongCard from '../components/SongCard.vue'
@@ -308,10 +339,12 @@ async function recachePending() {
   await refreshAudioCacheStatus()
 }
 
-// 分区：local 本地音乐 / favorites 我的收藏；?tab=favorites 可直达收藏
-const tab = ref(route.query.tab === 'favorites' ? 'favorites' : 'local')
+// 分区：local 本地音乐 / recent 最近播放 / favorites 我的收藏；
+// ?tab=recent 与 ?tab=favorites 可直达对应分区，手机端也可通过地址进入最近播放
+const tab = ref(['recent', 'favorites'].includes(route.query.tab) ? route.query.tab : 'local')
 const downloads = ref([])
 const favorites = ref([])
+const recentPlays = ref([])
 // 设备媒体库扫描结果：不入库，每次扫描都是系统媒体库当时的快照，
 // 好处是手机上删了歌、下了新歌，重新扫一次就是最新的，不会留过期记录
 const deviceSongs = ref([])
@@ -326,14 +359,15 @@ const playingDevice = ref(false)
 const confirmId = ref('')
 let confirmTimer = null
 
+// 切换分区并把当前分区写进地址栏，刷新后仍停留在原分区；本地音乐保持无 query
 function switchTab(t) {
   tab.value = t
   confirmId.value = ''
-  router.replace({ path: '/mine', query: t === 'favorites' ? { tab: 'favorites' } : {} })
+  router.replace({ path: '/mine', query: t === 'local' ? {} : { tab: t } })
 }
 
 watch(() => route.query.tab, (t) => {
-  tab.value = t === 'favorites' ? 'favorites' : 'local'
+  tab.value = ['recent', 'favorites'].includes(t) ? t : 'local'
 })
 
 async function refreshDownloads() {
@@ -342,16 +376,23 @@ async function refreshDownloads() {
 async function refreshFavorites() {
   try { favorites.value = await getFavorites() } catch { favorites.value = [] }
 }
+// 读取最近播放列表：与首页「最近播放」共用同一份 IndexedDB 记录，读取失败时清空避免残留旧数据
+async function refreshRecent() {
+  try { recentPlays.value = await getRecentPlays() } catch { recentPlays.value = [] }
+}
 
 onMounted(() => {
   refreshDownloads()
   refreshFavorites()
+  refreshRecent()
   refreshAudioCacheStatus()
 })
 
-// 任意入口下载/删除、收藏变动后同步本页
+// 任意入口下载/删除、收藏、播放记录变动后同步本页
 watch(() => store.dlVersion, refreshDownloads)
 watch(() => store.favVersion, refreshFavorites)
+// 播放歌曲后等待记录落盘再刷新，避免把正在播放的歌曲漏在「最近播放」之外
+watch(() => store.recentVersion, refreshRecent)
 
 const totalSizeText = computed(() => formatSize(downloads.value.reduce((sum, r) => sum + (r.size || 0), 0)))
 
@@ -401,6 +442,14 @@ function playAllFav() {
   if (!favorites.value.length) return
   playingAll.value = true
   store.playAll(favorites.value)
+  setTimeout(() => { playingAll.value = false }, 350)
+}
+
+// 最近播放「播放全部」：按列表当前顺序（最新在前）播放全部，播放后由 recentVersion 刷新排序
+function playAllRecent() {
+  if (!recentPlays.value.length) return
+  playingAll.value = true
+  store.playAll(recentPlays.value)
   setTimeout(() => { playingAll.value = false }, 350)
 }
 
@@ -1127,14 +1176,21 @@ async function doDelete(rec) {
     pointer-events: none;
   }
 
-  .mine-tabs { padding: 8px; }
+  /* 三个分区并排：收紧间距与内边距，保证 375px 屏宽下「图标+文字+数量」不换行不溢出 */
+  .mine-tabs {
+    padding: 8px;
+    gap: 4px;
+  }
 
   .mine-tab {
     flex: 1;
     justify-content: center;
+    gap: 5px;
+    min-width: 0;
     height: 36px;
-    padding: 0 10px;
+    padding: 0 6px;
     font-size: 12.5px;
+    white-space: nowrap;
   }
 
   .mine-body { padding: 10px; }
@@ -1187,6 +1243,23 @@ async function doDelete(rec) {
   .row-btn {
     width: 28px;
     height: 28px;
+  }
+
+  /* 超窄屏：三个分区标签更紧凑，数量徽标缩小，避免文字被挤成两行 */
+  .mine-tab {
+    gap: 4px;
+    padding: 0 4px;
+    font-size: 12px;
+  }
+
+  .mine-tab svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  .mine-count {
+    min-width: 16px;
+    padding: 1px 4px;
   }
 }
 

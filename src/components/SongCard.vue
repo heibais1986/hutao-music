@@ -16,7 +16,7 @@
       <div v-if="note" class="card-note">{{ note }}</div>
     </div>
     <span class="duration">{{ song.duration }}</span>
-    <!-- 仅显示播放按钮（我的喜欢/历史播放列表），与整卡播放互不冲突 -->
+    <!-- 仅显示播放按钮（我的喜欢/最近播放列表），与整卡播放互不冲突 -->
     <button v-if="showPlay && !showActions" class="action-btn play-btn" @click.stop="$emit('play', song)" title="播放">&#x25B6;</button>
     <!-- showActions 为 true 时显示播放/添加到播放列表按钮（搜索结果等场景），点击不触发整卡播放 -->
     <template v-if="showActions">
@@ -62,7 +62,7 @@ const props = defineProps({
   rank: { type: Number },
   // 是否显示播放/添加到播放列表按钮，默认隐藏（保留原有整卡点击播放）
   showActions: { type: Boolean, default: false },
-  // 是否只显示播放按钮（我的喜欢/历史播放等处显式提供播放入口）
+  // 是否只显示播放按钮（我的喜欢/最近播放等处显式提供播放入口）
   showPlay: { type: Boolean, default: false },
   // 歌名/歌手下方的附加说明（猜你想听的推荐理由等）
   note: { type: String, default: '' },
@@ -296,7 +296,7 @@ async function onDownload() {
 
 .action-btn:hover { color: var(--text-primary); background: var(--bg-hover); }
 
-/* 播放按钮：hover 变红，方便我的喜欢/历史播放列表快速播放 */
+/* 播放按钮：hover 变红，方便我的喜欢/最近播放列表快速播放 */
 .play-btn:hover { color: #fff; background: var(--accent); }
 
 /* 下载按钮：默认灰、hover 提亮；完成态绿色对勾，失败态红色叉 */
