@@ -80,9 +80,9 @@ export function usePlayerController() {
     // 销毁时取消所有续播任务并释放原生焦点，防止延迟回调引用已销毁组件。
     api.clearInterruptionResume()
     if (isNativeApp()) nativeSetPlaybackActive(false)
-    if (playFailedTimer) clearTimeout(playFailedTimer)
-    // 连接断开后的重连定时器同样要清：回调里会碰已销毁的播放器
-    if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = null }
+    // 通过模块暴露的清理函数销毁引擎与动作层定时器（原直接引用局部变量会抛 ReferenceError 中断后续卸载）
+    api.clearEngineTimers()
+    api.clearActionTimers()
     if (unwatchHeadset) { unwatchHeadset(); unwatchHeadset = null }
     // 组件销毁前保存进度，避免路由切换/WebView 重载丢失续播位置。
     api.saveProgressOnHide()
@@ -106,8 +106,9 @@ export function usePlayerController() {
     document.removeEventListener('mouseup', api.stopDrag)
     document.removeEventListener('touchmove', api.onDragMoveTouch)
     document.removeEventListener('touchend', api.stopDragTouch)
-    document.removeEventListener('click', api.onFirstGesture)
-    document.removeEventListener('touchstart', api.onFirstGesture)
+    // 捕获阶段注册的监听移除时必须传入 capture=true，否则卸载前未触发首次手势会残留监听
+    document.removeEventListener('click', api.onFirstGesture, true)
+    document.removeEventListener('touchstart', api.onFirstGesture, true)
     if (s.audio) {
       api.pauseAudioInternally()
       s.audio = null

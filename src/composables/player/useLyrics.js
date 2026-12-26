@@ -1,6 +1,5 @@
 // 歌词：解析 [mm:ss.xx] 时间轴、当前行、timeupdate 进度落盘与歌词面板滚动。
 import { ref, computed, nextTick } from 'vue'
-import { nativeUpdateState } from '../../utils/nativeMedia'
 
 /**
  * 歌词解析与进度同步

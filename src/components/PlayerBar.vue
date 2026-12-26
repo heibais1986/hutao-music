@@ -352,6 +352,7 @@ const {
   durationSec,
   progressPercent,
   displayPercent,
+  playModeText,
   isFav,
   anim,
   favClass,

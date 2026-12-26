@@ -10,17 +10,23 @@ import { downloadSongToLocal } from '../../utils/localMusic'
 export function usePlayerActions(rt) {
   const { store, s, ui, api, router, route } = rt
   // 注册跨模块方法：函数声明会提升，放在函数体开头也能保证组装期的 immediate watch 拿得到
-  Object.assign(api, { downloadSong, formatTime, goLyrics, onCoverClick, onImgError, onPlayerBarClick, onRadio, seekTo, showDlToast, showRadioToast, toggleFav })
+  Object.assign(api, { clearActionTimers, downloadSong, formatTime, goLyrics, onCoverClick, onImgError, onPlayerBarClick, onRadio, seekTo, showDlToast, showRadioToast, toggleFav })
 
-  const isFav = ref(false)
   const anim = ref('')
   let animTimer = null
 
   const favClass = computed(() => {
-    const c = { favorited: isFav.value }
+    const c = { favorited: ui.isFav.value }
     if (anim.value) c[anim.value] = true
     return c
   })
+
+  // 清理收藏动画与轻提示定时器：供 index.js 卸载时调用，避免残留回调
+  function clearActionTimers() {
+    if (animTimer) { clearTimeout(animTimer); animTimer = null }
+    if (dlToastTimer) { clearTimeout(dlToastTimer); dlToastTimer = null }
+    if (radioToastTimer) { clearTimeout(radioToastTimer); radioToastTimer = null }
+  }
 
   // 点击封面：先关闭播放列表，再打开歌词界面
   function onCoverClick() {
@@ -105,12 +111,12 @@ export function usePlayerActions(rt) {
 
   async function toggleFav() {
     if (!store.currentSong) return
-    isFav.value = !isFav.value
-    anim.value = isFav.value ? 'fav-anim-love' : 'fav-anim-break'
+    ui.isFav.value = !ui.isFav.value
+    anim.value = ui.isFav.value ? 'fav-anim-love' : 'fav-anim-break'
     clearTimeout(animTimer)
     animTimer = setTimeout(() => { anim.value = '' }, 800)
     try {
-      if (isFav.value) {
+      if (ui.isFav.value) {
         await addFavorite(store.currentSong)
       } else {
         await removeFavorite(store.currentSong.id)
@@ -130,5 +136,5 @@ export function usePlayerActions(rt) {
   function onImgError(e) {
     e.target.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><rect fill="%23333" width="200" height="200"/><text fill="%23666" font-size="14" text-anchor="middle" x="100" y="105">暂无图片</text></svg>'
   }
-  return { isFav, anim, favClass, toggleFav, onCoverClick, onPlayerBarClick, goLyrics, seekTo, formatTime, onImgError, dlBusy, dlToast, downloadSong, radioToast, onRadio }
+  return { anim, favClass, toggleFav, onCoverClick, onPlayerBarClick, goLyrics, seekTo, formatTime, onImgError, dlBusy, dlToast, downloadSong, radioToast, onRadio }
 }

@@ -67,7 +67,6 @@ export function useNativeMedia(rt) {
     api.pushNativeState()
   }
 
-  // （起播/续播瞬间 Chromium 再申请焦点并把原生侧请求顶掉），只有真实 pause 事件才代表被打断。
   function onNativeAudioFocusChange(change) {
     const granted = typeof change === 'object' && change !== null ? !!change.granted : !!change
     // 【1.7.4 修复】只有「丢焦」才作废在途的播放请求。
@@ -289,6 +288,5 @@ export function useNativeMedia(rt) {
     api.pushNativeState()
   }
 
-  // 切歌异步令牌：api.loadSong 内有多个 await（取播放地址/歌词），
   return {  }
 }

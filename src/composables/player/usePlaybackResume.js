@@ -13,7 +13,6 @@ export function usePlaybackResume(rt) {
   Object.assign(api, { clearInterruptionResume, doResumeInterruptedAudio, handleInterruptedPause, markPlaybackInterrupted, onNetworkOnline, onVisibilityChange, onWindowFocus, resumeInterruptedAudio, saveProgressOnHide, scheduleInterruptionResume, scheduleResumeWaitRetry, startResumePolling, stopResumePolling })
 
   let resumeRetryTimer = null
-  let resumeStableTimer = null
   // 等待其他应用停止出声的轮询定时器：自动续播前的安全检查用（见 api.resumeInterruptedAudio）
   let resumePollTimer = null
   // 轮询已进行的秒数：超过上限自动停止（对方长时间播放时不再每秒打扰系统，
@@ -41,9 +40,9 @@ export function usePlaybackResume(rt) {
       clearTimeout(resumeRetryTimer)
       resumeRetryTimer = null
     }
-    if (resumeStableTimer) {
-      clearTimeout(resumeStableTimer)
-      resumeStableTimer = null
+    if (s.resumeStableTimer) {
+      clearTimeout(s.resumeStableTimer)
+      s.resumeStableTimer = null
     }
     // 「等系统归还焦点」的兜底重试一并作废：续播意图已清，重试没有意义
     if (resumeWaitTimer) {
@@ -70,7 +69,6 @@ export function usePlaybackResume(rt) {
     resumePollTicks = 0
   }
 
-  // 「媒体已停、既不出声也没有任何等待/重试」的状态，后台只能切回 App 手动恢复。
   function handleInterruptedPause() {
     // 媒体元素被系统暂停时 Pinia 可能仍为 true；以真实 pause 事件为准立即同步 UI 与通知
     if (!api.markPlaybackInterrupted()) return
@@ -112,7 +110,7 @@ export function usePlaybackResume(rt) {
 
   // 按递增间隔重试续播：仅网页端在焦点事件缺失时兜底；原生端必须等 AudioManager 明确归还焦点
   function scheduleInterruptionResume() {
-    if (!s.resumeAfterInterruption || resumeRetryTimer || resumeStableTimer) return
+    if (!s.resumeAfterInterruption || resumeRetryTimer || s.resumeStableTimer) return
     if (isNativeApp() || document.hidden || s.resumeRetryAttempt >= RESUME_MAX_ATTEMPTS) return
     const delay = RESUME_RETRY_DELAYS[Math.min(s.resumeRetryAttempt, RESUME_RETRY_DELAYS.length - 1)]
     resumeRetryTimer = setTimeout(() => {
@@ -261,9 +259,9 @@ export function usePlaybackResume(rt) {
     s.resumeAfterInterruption = true
     // 新一轮中断：重置「等焦点」的重试预算
     resumeWaitRetries = 0
-    if (resumeStableTimer) {
-      clearTimeout(resumeStableTimer)
-      resumeStableTimer = null
+    if (s.resumeStableTimer) {
+      clearTimeout(s.resumeStableTimer)
+      s.resumeStableTimer = null
     }
     if (store.isPlaying) store.isPlaying = false
     store.persistPlayback()
@@ -271,8 +269,6 @@ export function usePlaybackResume(rt) {
     return true
   }
 
-  // 原生焦点变化回调：来源是系统音频焦点回调，或原生续播看门狗（对方静默满 5 秒后派发）。
-  // 焦点回调不等于媒体中断：Chromium 自己也会申请焦点，加载/起播阶段插件会收到一次「假丢失」
   // App 恢复前台时优先处理音频中断；visibilitychange/focus/pageshow 三种信号互为补充
   function onWindowFocus() {
     if (!s.audio || document.hidden) return

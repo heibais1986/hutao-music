@@ -16,9 +16,14 @@ import { nativeSetPlaybackActive, nativeIsOtherAppPlaying, nativeStartResumeWatc
 export function useAudioEngine(rt) {
   const { store, s, ui, api, router, route } = rt
   // 注册跨模块方法：函数声明会提升，放在函数体开头也能保证组装期的 immediate watch 拿得到
-  Object.assign(api, { applyAvailableQualities, getNextSong, initAudio, isMediaPlaying, loadSong, onAudioError, onAudioPause, onAudioPlay, onEnded, onFirstGesture, pauseAudioInternally, playAudio, playAudioDirectly, prefetchNextUrl, retryStreamAfterError, showPlayFailed, spectrumWanted, takePrefetchedUrl, toProxyFallback })
+  Object.assign(api, { applyAvailableQualities, clearEngineTimers, getNextSong, initAudio, isMediaPlaying, loadSong, onAudioError, onAudioPause, onAudioPlay, onEnded, onFirstGesture, pauseAudioInternally, playAudio, playAudioDirectly, prefetchNextUrl, retryStreamAfterError, showPlayFailed, spectrumWanted, takePrefetchedUrl, toProxyFallback })
 
   let playFailedTimer = null
+  // 清理音频引擎持有的定时器：供 index.js 卸载时调用，避免回调引用已销毁组件
+  function clearEngineTimers() {
+    if (playFailedTimer) { clearTimeout(playFailedTimer); playFailedTimer = null }
+    if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = null }
+  }
   // 区分用户主动暂停与电话/其他应用触发的音频暂停；程序主动 pause 产生的事件不能误判为中断
   let intentionalPausePending = false
 
@@ -185,7 +190,6 @@ export function useAudioEngine(rt) {
     resumeAudio()
   }
 
-  // 清除中断续播标记与所有重试定时器；用户主动暂停/切歌/播放失败时调用
   // 程序主动暂停音频：pause 事件异步派发，用短时标记抵消；清空 src 时若事件未派发也会自动复位
   function pauseAudioInternally() {
     if (!s.audio || s.audio.paused) return
@@ -322,10 +326,10 @@ export function useAudioEngine(rt) {
     // 看门狗会在这段时间里反复向网页派发恢复指令，白白消耗 IPC 与电量。
     // 续播意图本身仍由下面的稳定期负责清除（避免刚恢复就再次被打断时过早判定成功）。
     if (s.resumeAfterInterruption && isNativeApp()) nativeStopResumeWatch()
-    if (s.resumeAfterInterruption && !resumeStableTimer) {
+    if (s.resumeAfterInterruption && !s.resumeStableTimer) {
       // 焦点刚恢复时 play 可能立刻再次被打断，延迟确认，避免过早清除重试标记
-      resumeStableTimer = setTimeout(() => {
-        resumeStableTimer = null
+      s.resumeStableTimer = setTimeout(() => {
+        s.resumeStableTimer = null
         if (s.audio && !s.audio.paused && !s.audio.ended && store.currentSong) {
           api.clearInterruptionResume()
           store.isPlaying = true
@@ -374,9 +378,6 @@ export function useAudioEngine(rt) {
     s.explicitPlayUntil = 0
     api.handleInterruptedPause()
   }
-
-  // 【修复】非用户主动的 pause 事件统一收口：保存断点、建立续播意图，再走门控续播。
-  // 任何「不是用户暂停」的 pause 都必须走到这里，否则会留下
 
   function onEnded() {
     // 自然结束不是焦点中断，先清掉续播任务，避免 ended 后又被自动拉回播放
@@ -546,7 +547,8 @@ export function useAudioEngine(rt) {
     }
 
     getFavorites().then(list => {
-      if (store.currentSong?.id === song.id) isFav.value = list.some(s => s.id === song.id)
+      // 读写共享的 ui.isFav，避免拆分后引用不到 usePlayerActions 的局部变量
+      if (store.currentSong?.id === song.id) ui.isFav.value = list.some(s => s.id === song.id)
     }).catch(() => {})
 
     let url = ''
@@ -728,6 +730,5 @@ export function useAudioEngine(rt) {
     }
   })
 
-  // 下载当前歌曲到「我的-本地音乐」：与列表下载按钮走同一工具，
   return {  }
 }

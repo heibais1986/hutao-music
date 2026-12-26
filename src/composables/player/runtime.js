@@ -44,7 +44,9 @@ export function createPlayerRuntime(store) {
     // fallbackProxyUrl 非空 = 当前 src 是直链且尚未回退过；回退一次后置空避免死循环
     fallbackProxyUrl: '',
     // 回退地址所属的切歌世代：换歌后旧直链的报错不得触发新歌曲的回退/跳过
-    fallbackSeq: 0
+    fallbackSeq: 0,
+    // 焦点恢复后的稳定确认定时器：音频引擎与中断续播模块共用，挂到 s 避免跨模块引用报错
+    resumeStableTimer: null
   }
   // 模板与多个 composable 都要读写的响应式状态
   const ui = {
@@ -54,7 +56,9 @@ export function createPlayerRuntime(store) {
     quality: ref(localStorage.getItem('playQuality') || 'standard'),
     // 当前歌曲实际可用的音质档位（播放时探测得到），没有的音质不显示在菜单里
     availableQualities: ref(['standard']),
-    playFailedToast: ref(false)
+    playFailedToast: ref(false),
+    // 当前歌曲是否已收藏：useAudioEngine 切歌时同步，usePlayerActions 与模板读写
+    isFav: ref(false)
   }
   // 跨模块方法注册表：组装完成后所有键必定就绪
   const api = {}

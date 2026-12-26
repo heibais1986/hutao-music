@@ -157,5 +157,6 @@ export function usePlayerGestures(rt) {
   function toggleMute() {
     store.setVolume(store.volume > 0 ? 0 : 0.7)
   }
-  return { progressRef, volumeRef, isDragging, seekProgress, startDrag, startDragTouch, onDragMove, onDragMoveTouch, updateDrag, stopDrag, stopDragTouch, seekVolume, onVolumeDrag, onVolumeDragEnd, startVolumeDrag, onVolumeDragTouch, onVolumeDragTouchEnd, startVolumeDragTouch, toggleMute, durationSec, progressPercent, displayPercent }
+  // 补齐 playModeText 导出，供模板播放模式按钮的 title 提示使用
+  return { progressRef, volumeRef, isDragging, seekProgress, startDrag, startDragTouch, onDragMove, onDragMoveTouch, updateDrag, stopDrag, stopDragTouch, seekVolume, onVolumeDrag, onVolumeDragEnd, startVolumeDrag, onVolumeDragTouch, onVolumeDragTouchEnd, startVolumeDragTouch, toggleMute, durationSec, progressPercent, displayPercent, playModeText }
 }
