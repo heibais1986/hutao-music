@@ -47,15 +47,31 @@ const chartHeaders = {
   'Accept': 'application/json, text/plain, */*'
 }
 
-// 拉取单个榜单歌曲列表（接口对同一 IP 有 QPS 限流，快速重试会加剧风控，故单次请求）
-async function fetchChart(sourceid) {
+// 榜单接口单页条数上限：实测 rn>=40 会被风控（HTTP 200 但 code=-1），rn<=30 稳定可用
+const CHART_PAGE_SIZE = 30
+// 单个榜单最多取 50 首（两页 30 条合并去重后截断）
+const CHART_MAX_SONGS = 50
+// 榜单接口对同一 IP 有 QPS 限流，请求之间留间隔避免触发风控
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+
+// 拉取榜单单页歌曲；接口被风控时仍返回 200，只有 code=-1，这里打印出来便于定位
+// （原来静默返回 null，日志里只看得到「real charts only got 0/6」，查不出原因）
+async function fetchChartPage(sourceid, pn) {
   const { data } = await axios.get('https://m.kuwo.cn/newh5app/wapi/api/www/bang/bang/musicList', {
-    params: { bangId: sourceid, pn: 1, rn: 50 },
+    params: { bangId: sourceid, pn, rn: CHART_PAGE_SIZE },
     headers: chartHeaders,
     timeout: 10000
   })
-  if (data?.code !== 200 || !Array.isArray(data?.data?.musicList)) return null
-  return data.data.musicList.slice(0, 50).map(item => ({
+  if (data?.code !== 200 || !Array.isArray(data?.data?.musicList)) {
+    console.warn(`Kuwo chart sourceid=${sourceid} pn=${pn} rejected: code=${data?.code}`)
+    return null
+  }
+  return data.data.musicList
+}
+
+// 把接口原始条目映射成 App 统一的歌曲结构
+function mapChartSongs(list) {
+  return list.map(item => ({
     id: `kuwo_${item.rid}`,
     platformId: String(item.rid || ''),
     title: item.name || '未知歌曲',
@@ -73,10 +89,30 @@ async function fetchChart(sourceid) {
   }))
 }
 
+// 拉取单个榜单歌曲列表：分页可用（实测 pn=2/3 返回不同歌曲），两页凑满 50 首
+async function fetchChart(sourceid) {
+  const first = await fetchChartPage(sourceid, 1)
+  if (!first?.length) return null
+  const songs = mapChartSongs(first)
+  // 第二页只用于凑数，失败不影响第一页已拿到的数据
+  await sleep(1000)
+  const second = await fetchChartPage(sourceid, 2).catch(() => null)
+  if (second?.length) songs.push(...mapChartSongs(second))
+  // 分页偶发重复，按 platformId 去重后截断到 50 首
+  const seen = new Set()
+  return songs.filter(s => {
+    if (seen.has(s.platformId)) return false
+    seen.add(s.platformId)
+    return true
+  }).slice(0, CHART_MAX_SONGS)
+}
+
 // 酷我音乐搜索 API
 export async function searchSongs(keyword, limit = 50) {
   try {
-    const { data } = await axios.get('http://www.kuwo.cn/search/searchMusicBykeyWord', {
+    // 必须用 https：酷我已把 http 搜索地址 301 到 https，而 App 原生 HTTP（HttpURLConnection）
+    // 不跨协议跟随重定向，会直接拿到 301 并报「Request failed with status code 301」
+    const { data } = await axios.get('https://www.kuwo.cn/search/searchMusicBykeyWord', {
       params: {
         vipver: '1', client: 'kt', ft: 'music', cluster: '0', strategy: '2012',
         encoding: 'utf8', rformat: 'json', mobi: '1', issubtitle: '1',
@@ -112,39 +148,53 @@ export async function searchSongs(keyword, limit = 50) {
 // 获取酷我音乐排行榜（官方榜单接口，真实数据）
 // 接口对同一 IP 有 QPS 限流（返回 code=-1），串行 + 间隔拉取；
 // 成功结果长缓存 6 小时减少请求，全部失败时回退搜索模拟榜单保证有数据
-const sleep = ms => new Promise(r => setTimeout(r, ms))
 const LONG_TTL = 6 * 3600_000
 let longCache = { time: 0, data: null }
 
 export async function getToplist() {
   if (Date.now() - longCache.time < LONG_TTL && longCache.data) return longCache.data
 
-  const result = []
+  const realCharts = []
+  const failedNames = []
   for (const chart of CHART_CONFIGS) {
     try {
       const songs = await fetchChart(chart.id)
-      if (songs?.length) result.push({ name: chart.name, cover: songs[0]?.cover || '', songs })
+      if (songs?.length) realCharts.push({ name: chart.name, cover: songs[0]?.cover || '', songs })
+      else failedNames.push(chart.name)
     } catch (e) {
       console.error(`Kuwo chart ${chart.name} error:`, e.message)
+      failedNames.push(chart.name)
     }
     await sleep(3000)
   }
 
-  if (result.length >= CHART_CONFIGS.length) {
+  if (!failedNames.length) {
     // 全部榜单成功，长缓存避免频繁请求触发风控
-    longCache = { time: Date.now(), data: result }
-    return result
+    longCache = { time: Date.now(), data: realCharts }
+    return realCharts
   }
 
-  // 部分失败：使用搜索模拟榜兜底
-  console.warn(`Kuwo real charts only got ${result.length}/${CHART_CONFIGS.length}, falling back to simulated charts`)
-  return getSimulatedCharts()
+  // 部分失败：保留已成功的真实榜单，只给缺失的榜单用搜索模拟兜底
+  // （原来只要有一个榜单失败就整批换成模拟榜，真实数据被白白丢掉）
+  console.warn(`Kuwo real charts only got ${realCharts.length}/${CHART_CONFIGS.length}, filling [${failedNames.join('、')}] with simulated charts`)
+  const simulated = await getSimulatedCharts(failedNames)
+  const merged = [...realCharts]
+  for (const name of failedNames) {
+    const sim = simulated?.find(c => c.name === name)
+    if (sim) merged.push(sim)
+  }
+  // 按配置顺序输出，避免真实榜与模拟榜混排导致榜单顺序乱跳
+  const order = CHART_CONFIGS.map(c => c.name)
+  merged.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name))
+  return merged.length ? merged : null
 }
 
 // 搜索热门关键词模拟榜单（真实接口被风控时的兜底）
-async function getSimulatedCharts() {
+// onlyNames：只模拟这些榜单名（用于补齐真实接口失败的榜单），不传则全部模拟
+async function getSimulatedCharts(onlyNames) {
   const result = []
-  for (const chart of FALLBACK_CHARTS) {
+  const targets = onlyNames ? FALLBACK_CHARTS.filter(c => onlyNames.includes(c.name)) : FALLBACK_CHARTS
+  for (const chart of targets) {
     try {
       const allSongs = []
       const seen = new Set()
