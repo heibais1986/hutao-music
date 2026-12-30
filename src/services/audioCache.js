@@ -2,7 +2,8 @@
 // 之后播放、拖动进度、下载都改用服务器副本，第三方直链失效也不影响。
 //
 // 本地 IndexedDB 仍是主数据源；缓存是「尽力而为」的后台任务，失败不阻塞收藏与播放。
-// cloudAudio 字段会随收藏同步带到云端，换设备登录后直接拿到同一个副本地址。
+// cloudAudio 字段会随收藏同步带到云端，其中只保存副本 key（不保存带签名的地址）；
+// 播放/下载前用登录态现签 2 小时有效的短时链接，泄漏的链接过期即失效。
 import { ref } from 'vue'
 import { getToken, request } from './accountApi'
 import { getSongUrl, toAbsolute } from './api'
@@ -15,7 +16,7 @@ const MAX_CONCURRENT = 2
 const MAX_ATTEMPTS = 2
 const RETRY_DELAY = 5000
 
-export const audioCacheStatus = ref({ count: 0, bytes: 0 })
+export const audioCacheStatus = ref({ count: 0, bytes: 0, quotaBytes: 0 })
 export const audioCachePending = ref(0)
 // 副本版本号：缓存成功后自增，让列表徽标与当前播放的歌曲对象（可能是收藏前的旧引用）立即感知
 export const audioCacheVersion = ref(0)
@@ -57,9 +58,33 @@ export function cloudAudioFor(song, quality = currentQuality()) {
   return ca
 }
 
-// 后端返回的是相对路径 /api/audio/<key>；APK 的 WebView 需要补服务器域名
-export function cloudAudioUrl(meta) {
-  return toAbsolute(meta.url)
+// 已签链接的内存缓存 key -> { url, expiresAt }：同一首歌反复播放/拖动进度
+// 不必每次都请求签名；提前 5 分钟视为过期，避免播到一半链接失效
+const signedUrlCache = new Map()
+const SIGN_REFRESH_MARGIN_MS = 5 * 60 * 1000
+
+/**
+ * 取得云端副本当前可用的播放地址：优先用未过期的已签链接，
+ * 否则带登录态向后端现签。签名失败（旧后端/未登录/副本已清理）时
+ * 回退到收藏记录里的原始地址，让播放层走原有的失败重试与重新固化流程。
+ */
+export async function resolveCloudAudioUrl(meta) {
+  if (!meta?.key) return toAbsolute(meta?.url || '')
+  const cached = signedUrlCache.get(meta.key)
+  if (cached && cached.expiresAt - Date.now() > SIGN_REFRESH_MARGIN_MS) return cached.url
+  try {
+    const data = await request('/audio/sign', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key: meta.key })
+    })
+    if (!data?.url) throw new Error('服务端未返回签名地址')
+    const url = toAbsolute(data.url)
+    signedUrlCache.set(meta.key, { url, expiresAt: Number(data.urlExpiresAt) || (Date.now() + 60 * 60 * 1000) })
+    return url
+  } catch {
+    return toAbsolute(meta.url || `/api/audio/${meta.key}`)
+  }
 }
 
 function jobKey(song, quality) {
@@ -105,8 +130,13 @@ async function cacheOne(job) {
       })
     })
     if (!data?.key || !data?.url) throw new Error('服务端未返回副本地址')
+    // 收藏记录里只存无签名的副本路径：签名地址会过期且不应随收藏同步扩散，
+    // 播放前由 resolveCloudAudioUrl 现签；刚签发的地址顺手进内存缓存
+    if (data.urlExpiresAt) {
+      signedUrlCache.set(data.key, { url: toAbsolute(data.url), expiresAt: Number(data.urlExpiresAt) })
+    }
     const meta = {
-      key: data.key, url: data.url, size: data.size,
+      key: data.key, url: `/api/audio/${data.key}`, size: data.size,
       contentType: data.contentType, fileName: data.fileName,
       quality: data.quality || quality, cachedAt: data.cachedAt
     }
@@ -232,8 +262,9 @@ export async function ensurePendingAudioCaches() {
 /** 退出登录、登录态失效或切换账号时清空内存副本索引，避免跨账号串扰 */
 export function resetAudioCacheIndex() {
   cloudAudioIndex.clear()
+  signedUrlCache.clear()
   audioCacheVersion.value++
-  audioCacheStatus.value = { count: 0, bytes: 0 }
+  audioCacheStatus.value = { count: 0, bytes: 0, quotaBytes: 0 }
   // 清空队列的同时让未触发的重试定时器作废，避免旧账号的任务在切换后继续执行；
   // 正在执行中的任务无法中断，结束后由 updatePending 重新结算
   generation++
@@ -248,14 +279,15 @@ export function resetAudioCacheIndex() {
 
 export async function refreshAudioCacheStatus() {
   if (!getToken()) {
-    audioCacheStatus.value = { count: 0, bytes: 0 }
+    audioCacheStatus.value = { count: 0, bytes: 0, quotaBytes: 0 }
     return
   }
   try {
     const data = await request('/audio/status')
     audioCacheStatus.value = {
       count: Number(data?.count || 0),
-      bytes: Number(data?.bytes || 0)
+      bytes: Number(data?.bytes || 0),
+      quotaBytes: Number(data?.quotaBytes || 0)
     }
   } catch {
     // 状态查询失败不影响已有副本的播放，下次操作会再刷新

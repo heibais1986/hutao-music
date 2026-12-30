@@ -68,6 +68,9 @@
   // 升级固定版本后，手动刷新 D1 中的脚本（需先配置管理员令牌）：
   //   npx wrangler secret put LX_UPDATE_TOKEN
   //   curl -X POST -H "Authorization: Bearer <令牌>" https://<域名>/api/lx-source/update
+  // 云端音频签名密钥（必须配置，否则副本固化/播放会被拒绝）：
+  //   npx wrangler secret put AUDIO_SIGNING_SECRET
+  // 每用户云端配额可用 vars 的 AUDIO_QUOTA_BYTES 调整（字节，0=不限制，默认 2 GiB）。
   // 临时放行代理白名单外域名（逗号分隔后缀）可用 vars 的 PROXY_EXTRA_HOSTS，
   // 例如 "vars": { "PROXY_EXTRA_HOSTS": "example-cdn.com" }
 }

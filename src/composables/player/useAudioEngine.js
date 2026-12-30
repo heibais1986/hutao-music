@@ -4,7 +4,7 @@ import { watch } from 'vue'
 import { getFavorites } from '../../utils/storage'
 import { getSongUrl, getLyrics, toAbsolute } from '../../services/api'
 import { resolveLocalPlayUrl } from '../../utils/localMusic'
-import { cloudAudioFor, cloudAudioUrl, ensureAudioCached } from '../../services/audioCache'
+import { cloudAudioFor, resolveCloudAudioUrl, ensureAudioCached } from '../../services/audioCache'
 import { prefetchNextAudio, getCachedAudioEntry, releaseUsedCache } from '../../services/nextSongCache'
 import { initAudioGraph, enableSpectrumGraph, setGraphVolume, resumeAudio, setSpectrumActive, isGraphActive } from '../../utils/spectrum'
 import { nativeSetPlaybackActive, nativeIsOtherAppPlaying, nativeStartResumeWatch, nativeStopResumeWatch, isNativeApp, isNativePlatform, isStartupPauseRecoverable } from '../../utils/nativeMedia'
@@ -582,9 +582,10 @@ export function useAudioEngine(rt) {
         // 只同步菜单与档位：blob 已按原档位下载好，不额外取址
         api.applyAvailableQualities(cached.availableQualities)
       } else if (cloud && !forceRefresh) {
-        // 已固化到服务器：直接加载副本，不再解析会失效的第三方直链。
+        // 已固化到服务器：现签短时链接后加载副本，不再解析会失效的第三方直链。
         // 播放、拖动进度（Range）、下载都由这份副本承担。
-        url = cloudAudioUrl(cloud)
+        url = await resolveCloudAudioUrl(cloud)
+        if (seq !== s.loadSeq) return
         direct = ''
         cloudRetryPending = true
         // 副本只对应固化时的那一档音质，切换到其它档位会重新走解析链并按需再固化
