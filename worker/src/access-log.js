@@ -5,11 +5,12 @@
 // 各 isolate 只知道自己窗口内的访问；数据库端用 ON CONFLICT 累加合并，
 // 天然支持多 isolate 并发写且互不覆盖。设备/网络等画像字段取最近非空值。
 // 说明：isolate 回收会丢失最多 30s 未落库的增量，对站长概览场景可接受。
+// 脱敏：IP 入库前打码（IPv4 保留 /24），归属地取 Cloudflare request.cf 的
+// 粗粒度地区，不再把访客 IP 发给第三方接口；记录保留 90 天自动清理。
+import { maskIp, sanitizeLogPath, ACCESS_LOG_RETENTION_DAYS } from '../../shared/access-log-core.js'
 
 // 聚合结果每隔多少毫秒落库一次（与 Node 版 FLUSH_INTERVAL 一致）
 const FLUSH_INTERVAL = 30000
-// 在线 IP 归属地接口超时（毫秒）
-const GEO_TIMEOUT = 4000
 // 单次落库的最大 SQL 条数保护：D1 batch 有条数/大小上限，超出部分留到下轮
 const MAX_BATCH = 200
 
@@ -17,8 +18,6 @@ const MAX_BATCH = 200
 //                device, os, browser, paths, flushedPaths }
 // 模块级常量在 isolate 存活期间跨请求共享，等价于 Node 版的模块级 Map
 const stats = new Map()
-// 待解析归属地的 IP 集合：首次见到的外网 IPv4 会入队，异步解析完成后写回 stats
-const pendingGeo = new Set()
 // 上次落库时间戳：0 表示该 isolate 还没落过库
 let lastFlushAt = 0
 
@@ -70,53 +69,20 @@ function localGeoLabel(ip) {
   return ''
 }
 
-// 判定是否为外部 IPv4（可在线解析归属地）：内网/本机/IPv6 均返回 false
-function isExternalIPv4(ip) {
-  if (!ip || ip === 'unknown' || ip.includes(':')) return false
-  if (ip === '127.0.0.1' || ip.startsWith('10.') || ip.startsWith('192.168.') || ip.startsWith('172.')) return false
-  return true
-}
-
-// 在线解析 IP 归属地：优先 ipinfo.io（含运营商 ASN），失败回退 ip-api.com 中文接口。
-// 与 Node 版差异：真实客户端 IP 由 Cloudflare 的 CF-Connecting-IP 头直接给出，更可靠
-async function resolveGeo(ip, s) {
-  // 接口一：ipinfo.io（精度高，包含 ASN/运营商信息）
-  try {
-    const res = await fetch(`https://ipinfo.io/${ip}/json`, {
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(GEO_TIMEOUT)
-    })
-    const json = await res.json()
-    if (json?.city) {
-      // 拼接为 "国家 省份 城市" 格式
-      s.geo = [json.country, json.region, json.city].filter(Boolean).join(' ')
-      // 从 org 字段提取运营商（格式：ASxxxx 运营商名）
-      s.isp = (json.org || '').replace(/^AS\d+\s+/, '') || ''
-      return
-    }
-  } catch { /* 该接口失败则继续尝试下一个 */ }
-  // 接口二：ip-api.com（UTF-8，国际可访问，兜底）
-  try {
-    const res = await fetch(`http://ip-api.com/json/${ip}?lang=zh-CN&fields=status,country,regionName,city,isp`, {
-      signal: AbortSignal.timeout(GEO_TIMEOUT)
-    })
-    const json = await res.json()
-    if (json?.status === 'success') {
-      s.geo = [json.country, json.regionName, json.city].filter(Boolean).join(' ')
-      s.isp = json.isp || ''
-    }
-  } catch { /* 全部失败则保留 unknown */ }
-}
-
 // 记录一次访问：c 为 Hono 上下文。只做内存聚合（同步、廉价），落库交给 waitUntil
 function record(c) {
   // 跳过健康检查与静态资源请求（与 Node 版同一套过滤规则）
   // 注意：Hono 里 c.req.path 是 getter 属性不是方法
   if (/\.(js|css|png|jpe?g|gif|svg|ico|woff2?|ttf|eot|map)(\?|$)/i.test(c.req.path)) return
-  // Cloudflare 边缘直接提供真实客户端 IP，无需自己解析 x-forwarded-for 链
-  const ip = c.req.header('CF-Connecting-IP')
+  // Cloudflare 边缘直接提供真实客户端 IP；入库前打码，只保留网段粒度
+  const rawIp = c.req.header('CF-Connecting-IP')
     || (c.req.header('x-forwarded-for') || '').split(',')[0].trim()
     || 'unknown'
+  const ip = maskIp(rawIp)
+  // 归属地用 Cloudflare 自带的粗粒度地区（国家/省/市），不外发 IP 给第三方
+  const cf = c.req.raw?.cf || {}
+  const cfGeo = [cf.country, cf.region, cf.city].filter(Boolean).join(' ')
+  const cfIsp = cf.asOrganization || ''
   const ua = c.req.header('user-agent') || ''
   // 前端 api.js 通过 X-Network-Type 上报真实网络类型（wifi/4g/3g/2g），有则覆盖 UA 猜测
   const reportedNetwork = (c.req.header('x-network-type') || '').trim()
@@ -132,8 +98,8 @@ function record(c) {
       flushedRequests: 0,
       firstSeen: now,
       lastSeen: now,
-      geo: localGeoLabel(ip),
-      isp: '',
+      geo: cfGeo || localGeoLabel(rawIp),
+      isp: cfIsp,
       network: network || '',
       device: device || '',
       os: os || '',
@@ -142,29 +108,15 @@ function record(c) {
       flushedPaths: {}
     }
     stats.set(ip, s)
-    // 外网 IPv4 入队待解析归属地（内网地址跳过在线解析）
-    if (isExternalIPv4(ip)) pendingGeo.add(ip)
   } else {
     s.requests++
     s.lastSeen = now
     // 后续访问用最新上报的网络类型覆盖（网络环境可能切换）
     if (network) s.network = network
   }
-  // 累计路径访问次数（不记录查询参数，避免入库搜索关键词等敏感信息）
-  const key = `${c.req.method} ${c.req.path}`
+  // 累计路径访问次数（不记录查询参数；动态段归一化，避免把音频 key 等标识写进日志）
+  const key = `${c.req.method} ${sanitizeLogPath(c.req.path)}`
   s.paths[key] = (s.paths[key] || 0) + 1
-}
-
-// 处理归属地解析队列：并发解析所有待处理 IP（每个自带 4s 超时，不会拖垮整体）
-async function resolveAllPendingGeo() {
-  if (!pendingGeo.size) return
-  const jobs = [...pendingGeo].map(async (ip) => {
-    const s = stats.get(ip)
-    pendingGeo.delete(ip)
-    if (!s) return
-    await resolveGeo(ip, s)
-  })
-  await Promise.all(jobs)
 }
 
 // 把内存里的增量数据写入 D1：
@@ -228,7 +180,18 @@ export async function flush(env) {
     batch.push(...group)
     completed.push({ ip, snapshotRequests: s.requests, snapshotPaths: { ...s.paths } })
   }
-  if (!batch.length) return 0
+  // 保留期清理：90 天未访问的记录删除（paths 表无时间列，按 ip 关联清理）
+  const cutoff = new Date(Date.now() - ACCESS_LOG_RETENTION_DAYS * 86400000).toISOString()
+  batch.push(
+    env.DB.prepare(
+      'DELETE FROM access_paths WHERE ip IN (SELECT ip FROM access_stats WHERE last_seen < ?1)'
+    ).bind(cutoff),
+    env.DB.prepare('DELETE FROM access_stats WHERE last_seen < ?1').bind(cutoff)
+  )
+  // 内存聚合表同样清掉过期条目，防止 isolate 长活时无限增长
+  for (const [ip, s] of stats) {
+    if (s.lastSeen < cutoff) stats.delete(ip)
+  }
 
   await env.DB.batch(batch)
 
@@ -243,7 +206,7 @@ export async function flush(env) {
 }
 
 // Hono 中间件工厂：先放行请求拿到最终路径，再同步记录内存计数；
-// 归属地解析与 D1 落库都放进 waitUntil，不阻塞响应返回
+// D1 落库放进 waitUntil，不阻塞响应返回
 export default function accessLogger() {
   return async (c, next) => {
     await next()
@@ -253,7 +216,7 @@ export default function accessLogger() {
     try {
       // 落库失败要留痕：静默吞掉会让站长以为没访客，排查无从下手
       c.executionCtx.waitUntil(
-        resolveAllPendingGeo().then(() => flush(c.env)).catch((e) => {
+        flush(c.env).catch((e) => {
           console.error('访问日志落库失败:', e.message)
         })
       )

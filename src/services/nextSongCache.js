@@ -8,7 +8,7 @@
 // - 直链优先、同源代理兜底（与播放/下载链路一致）；任一路径成功即写入缓存。
 // - 预缓存是「尽力而为」的后台任务：失败静默忽略，切歌时仍按原来的网络解析链播放，不影响正常听歌。
 import { getSongUrl, toAbsolute } from './api'
-import { cloudAudioFor, cloudAudioUrl } from './audioCache'
+import { cloudAudioFor, resolveCloudAudioUrl } from './audioCache'
 
 const CACHE_TTL = 5 * 60 * 1000
 
@@ -68,7 +68,7 @@ export function releaseUsedCache() {
 // 返回 { url, directUrl }，directUrl 为秒开直链，url 为可回退的同源代理地址。
 async function resolveSources(song, quality) {
   const cloud = cloudAudioFor(song, quality)
-  if (cloud) return { url: cloudAudioUrl(cloud), directUrl: '' }
+  if (cloud) return { url: await resolveCloudAudioUrl(cloud), directUrl: '' }
   const embedded = toAbsolute(song.audioUrl || song.sourceUrl || '')
   if (embedded.startsWith('http://') || embedded.startsWith('https://')) {
     return { url: embedded, directUrl: '' }

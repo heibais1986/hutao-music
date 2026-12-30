@@ -4,7 +4,7 @@
 import { Capacitor } from '@capacitor/core'
 import { Filesystem, Directory } from '@capacitor/filesystem'
 import { getSongUrl, toAbsolute } from '../services/api'
-import { cloudAudioFor, cloudAudioUrl } from '../services/audioCache'
+import { cloudAudioFor, resolveCloudAudioUrl } from '../services/audioCache'
 import {
   addDownloadRecord, addDownloadRecordWithBlob, getDownloadRecord, removeDownloadRecord
 } from './storage'
@@ -44,7 +44,7 @@ function extFromType(type) {
 // 其余走自带直链或向后端取址，直链优先、同源代理兜底
 async function resolveAudioSource(song, quality) {
   const cloud = cloudAudioFor(song, quality || 'standard')
-  if (cloud) return { url: cloudAudioUrl(cloud), fallback: '' }
+  if (cloud) return { url: await resolveCloudAudioUrl(cloud), fallback: '' }
   const embedded = toAbsolute(song.audioUrl || song.sourceUrl || '')
   if (embedded) return { url: embedded, fallback: '' }
   const res = await getSongUrl(song, quality || 'standard')

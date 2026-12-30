@@ -96,3 +96,20 @@ export function audioSize(key) {
 export function openAudioRange(key, start, end) {
   return createReadStream(audioPath(key), { start, end })
 }
+
+// 删除某用户指定歌曲的全部副本（取消收藏后清理，避免循环收藏刷满磁盘）。
+// 参数：userId - 用户 id；songIds - 已取消收藏的歌曲 id 数组；返回删除份数
+export function removeByUserSongs(userId, songIds) {
+  const ids = new Set((songIds || []).map(String))
+  if (!ids.size) return 0
+  const data = read()
+  let removed = 0
+  for (const [key, f] of Object.entries(data.files)) {
+    if (f.userId !== userId || !ids.has(String(f.songId))) continue
+    delete data.files[key]
+    try { unlinkSync(audioPath(key)) } catch { /* 文件可能已被清理 */ }
+    removed++
+  }
+  if (removed) write(data)
+  return removed
+}

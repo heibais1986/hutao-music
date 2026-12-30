@@ -2,14 +2,14 @@
 // 播放地址解析不再依赖 Cloudflare Worker 可达性。
 //
 // 工作方式：
-// - 脚本来源（按优先级）：Worker 镜像（每日 0 点定时从 pdone/lx-music-source
-//   更新入库，最稳）→ gh-proxy 加速镜像 → GitHub 原始地址；
-// - 本地缓存脚本到 localStorage（约 25KB），每 20 小时刷新一次，
-//   "每天 0 点定时更新"通过启动时按过期判断刷新自然实现；
-// - 执行环境只暴露 lx 运行时垫片（CapacitorHttp 实现 request，
-//   无 CORS 限制），不暴露应用内部对象；
-// - 该源已人工通读审查（MIT、无 eval、网络请求全部经垫片），
-//   且上游由社区持续维护——上游接口失效后脚本会更新，我们跟随更新。
+// - 脚本版本固定在 shared/lx-source-pin.js（commit + SHA-256），来源按优先级：
+//   Worker 镜像（只下发校验过的固定版）→ GitHub 固定 commit 原始地址；
+//   不再自动跟随上游 main，也不用 gh-proxy 等镜像——脚本在 WebView 里执行，
+//   能读到 localStorage 里的登录 token，自动更新等于把账号交给上游与镜像站；
+// - 本地缓存脚本到 localStorage（约 25KB），每 20 小时刷新一次；
+//   缓存与新拉取的脚本都必须哈希校验通过才执行，旧版缓存会被直接丢弃；
+// - 执行环境只暴露 lx 运行时垫片（CapacitorHttp 实现 request，无 CORS 限制），
+//   但垫片不是安全边界，固定版本 + 哈希校验才是。
 //
 // 覆盖范围：QQ音乐(tx)/网易云音乐(wy)/酷狗音乐(kg)/酷我音乐(kw)，
 // 多线路并发取链 + 音频头校验（详见 qingliang 源码）。
@@ -17,14 +17,15 @@ import { isNativePlatform } from '../utils/nativeMedia'
 // 占位音频黑名单：App 端只做同步判断，避免 WebView 跨域 Range 请求被 CORS 拦截；
 // 服务端 / Worker 会再做一次体积校验
 import { isKnownPlaceholderUrl } from '../../server/services/lxAudioVerify.js'
+// 固定版脚本的地址与哈希校验，三端共用同一份（升级流程见该文件注释）
+import { LX_PIN_URL, isPinnedLxScript } from '../../shared/lx-source-pin.js'
 
 const SCRIPT_URLS = [
-  '{origin}/api/lx-source/script', // Worker/D1 镜像（每日定时更新）
-  'https://gh-proxy.org/raw.githubusercontent.com/pdone/lx-music-source/main/qingliang/latest.js',
-  'https://raw.githubusercontent.com/pdone/lx-music-source/main/qingliang/latest.js'
+  '{origin}/api/lx-source/script', // Worker 镜像（只下发哈希校验过的固定版）
+  LX_PIN_URL // GitHub 固定 commit 原始地址（内容不可变，另有哈希兜底）
 ]
 const CACHE_KEY = 'lxSourceScriptCache'
-// 20 小时过期：跨过每天 0 点后的首次启动会自动刷新，实现"每天 0 点定时更新"
+// 20 小时过期：到期后重新拉取固定版（内容不变，主要是让升级固定版本后能及时换新）
 const SCRIPT_TTL_MS = 20 * 60 * 60 * 1000
 const RESOLVE_TIMEOUT_MS = 15000
 
@@ -58,9 +59,10 @@ function writeCachedScript(entry) {
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(entry)) } catch { /* 存储失败不致命 */ }
 }
 
-// 校验脚本内容是否像有效的 lx 音源（与 worker 端 validateScript 一致）
-function validateScript(script) {
+// 校验脚本是否为固定版（哈希一致 + 大小 + 特征标记，与 worker 端一致）
+async function validateScript(script) {
   if (typeof script !== 'string' || script.length < 1024 || script.length > 300 * 1024) return null
+  if (!await isPinnedLxScript(script)) return null
   if (!script.includes('globalThis.lx') || !script.includes('EVENT_NAMES') || !script.includes('musicUrl')) return null
   const name = (script.match(/@name\s+([^\r\n*]+)/) || [])[1]?.trim() || 'qingliang'
   const version = (script.match(/@version\s+([^\r\n*]+)/) || [])[1]?.trim() || ''
@@ -72,7 +74,7 @@ async function fetchScriptFrom(url) {
   const res = await fetch(url, { signal: timeoutSignal(20000) })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const script = await res.text()
-  const valid = validateScript(script)
+  const valid = await validateScript(script)
   if (!valid) throw new Error('脚本校验未通过')
   return valid
 }
@@ -86,11 +88,18 @@ function timeoutSignal(ms) {
   return undefined
 }
 
-// 确保音源脚本就绪：本地缓存未过期直接用；过期或缺失时按
-// Worker 镜像 → gh-proxy 镜像 → GitHub 原始地址 的顺序刷新
+// 确保音源脚本就绪：本地缓存未过期且哈希匹配直接用；过期或缺失时按
+// Worker 镜像 → GitHub 固定 commit 地址 的顺序刷新
 export async function ensureLxSource(force = false) {
   if (!isNativePlatform()) return null
-  const cached = readCachedScript()
+  let cached = readCachedScript()
+  // 固定版本上线前缓存的旧脚本哈希必然不匹配：直接丢弃并清掉，
+  // 否则它会在缓存期内继续被执行，等于固定版本没有生效
+  if (cached && !await isPinnedLxScript(cached.script)) {
+    try { localStorage.removeItem(CACHE_KEY) } catch { /* 清理失败不影响后续拉取 */ }
+    cached = null
+    runtime = null
+  }
   if (cached && !force && Date.now() - cached.fetchedAt < SCRIPT_TTL_MS) {
     scriptMeta = cached
     return cached

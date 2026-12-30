@@ -25,8 +25,8 @@ import { kuwoThirdPartyApis } from '../../server/services/hutao-kuwo.js'
 import { kugouThirdPartyApis } from '../../server/services/hutao-kugou.js'
 import { fetchWithFallback } from '../../server/services/thirdPartyApis.js'
 import { searchWithThirdParty } from '../../server/services/hutao-search.js'
-// lx 动态音源：每日定时（北京时间 0 点，cron 0 16 * * *）从 pdone/lx-music-source
-// 拉取社区维护的轻量音源脚本存入 D1，播放地址解析时在 Worker 内执行获取直链
+// lx 音源：社区维护的轻量音源脚本存入 D1，播放地址解析时在 Worker 内执行获取直链。
+// 脚本版本固定（shared/lx-source-pin.js），不再定时自动跟随上游更新
 import { resolveViaLxSource, getLxSourceStatus, getLxSourceScript, updateLxSource } from './lxSource.js'
 // 跨平台同曲换源：复用 Node 版 services，Worker 端 axios 垫片已由 wrangler alias 提供
 import { resolveViaSongBridge, BRIDGE_PLATFORMS } from '../../server/services/songBridge.js'
@@ -36,6 +36,10 @@ import { registerAccountRoutes } from './account.js'
 import { registerAudioRoutes } from './audio.js'
 // 听歌识曲：Workers AI 的 Whisper 把歌声转成歌词后再搜索，D1 记录每日次数做总量限制
 import { registerRecognizeRoutes } from './recognize.js'
+// 代理收紧：域名白名单 + SSRF 校验 + 超时/体积/类型限制（与 Node 版共用）
+import { fetchProxyTarget, allowedProxyContentType, parseExtraHosts, PROXY_IMAGE_MAX_BYTES, PROXY_AUDIO_MAX_BYTES } from '../../shared/proxy-core.js'
+// 固定版音源脚本的地址与哈希校验（下发 App 前必须验哈希）
+import { LX_PIN_URL, isPinnedLxScript } from '../../shared/lx-source-pin.js'
 
 const app = new Hono()
 
@@ -382,8 +386,8 @@ app.get('/api/song/url', async (c) => {
         }
       }
     }
-    // 官方与第三方解析都拿不到直链时，回退 lx 动态音源（每日 0 点从
-    // pdone/lx-music-source 更新的社区维护脚本，Worker 内执行；覆盖
+    // 官方与第三方解析都拿不到直链时，回退 lx 音源（pdone/lx-music-source
+    // 社区维护脚本的固定版，哈希校验后在 Worker 内执行；覆盖
     // QQ/网易/酷狗/酷我四平台，含多线路并发与音频头校验）。
     // 咪咕/B站/抖音不在 lx 音源覆盖范围内，维持原有解析路径。
     if (!url && ['QQ音乐', '网易云音乐', '酷狗音乐', '酷我音乐'].includes(platform)) {
@@ -431,33 +435,50 @@ app.get('/api/song/url', async (c) => {
   }
 })
 
-// lx 动态音源状态：当前脚本的名称/版本/更新时间（观测定时任务是否正常跟进上游）
+// lx 音源状态：当前入库脚本的版本/更新时间，以及它是否为固定版
 app.get('/api/lx-source', async (c) => {
   if (!c.env.DB) return c.json({ code: 500, message: 'DB not configured' })
   const status = await getLxSourceStatus(c.env.DB).catch(e => ({ configured: false, error: e.message }))
   return c.json({ code: 200, data: status })
 })
 
-// 音源脚本镜像：App 内直连版从这里取最新脚本（每日 0 点定时更新，比 GitHub raw 稳定）。
-// 尚未入库（定时任务未跑过）时回源 GitHub 原始地址透传，App 端再按 gh-proxy 镜像兜底
+// 音源脚本镜像：App 内直连版从这里取固定版脚本（比直连 GitHub raw 稳定）。
+// 只下发哈希校验通过的固定版；D1 里是旧版或尚未入库时重定向到固定 commit 地址，
+// App 端同样会验哈希，两道校验保证下发的脚本就是审查过的那一份
 app.get('/api/lx-source/script', async (c) => {
-  if (!c.env.DB) return c.json({ code: 500, message: 'DB not configured' })
-  const script = await getLxSourceScript(c.env.DB).catch(() => null)
-  if (script?.script) {
-    return c.json({
-      code: 200,
-      data: { name: script.name, version: script.version, script: script.script, fetchedAt: script.fetchedAt }
-    })
+  if (c.env.DB) {
+    const script = await getLxSourceScript(c.env.DB).catch(() => null)
+    if (script?.script && await isPinnedLxScript(script.script)) {
+      return c.json({
+        code: 200,
+        data: { name: script.name, version: script.version, script: script.script, fetchedAt: script.fetchedAt }
+      })
+    }
   }
-  return c.redirect('https://raw.githubusercontent.com/pdone/lx-music-source/main/qingliang/latest.js', 302)
+  return c.redirect(LX_PIN_URL, 302)
 })
 
-// 手动触发音源脚本更新：与每日 0 点定时任务同一逻辑（部署后验证 / 应急刷新用）
-app.get('/api/lx-source/update', async (c) => {
+// 手动把 D1 中的脚本刷新为固定版（首次部署、或升级固定版本后执行一次）。
+// 必须带管理员令牌：环境变量 LX_UPDATE_TOKEN 未配置时直接禁用，
+// 旧版无鉴权 GET 任何人都能触发，已改为 POST + Bearer 令牌并做常数时间比较
+app.post('/api/lx-source/update', async (c) => {
+  const expected = String(c.env.LX_UPDATE_TOKEN || '')
+  const provided = String(c.req.header('authorization') || '').replace(/^Bearer\s+/i, '')
+  if (!expected || !timingSafeEqual(provided, expected)) {
+    return c.json({ code: 403, message: 'forbidden' }, 403)
+  }
   if (!c.env.DB) return c.json({ code: 500, message: 'DB not configured' })
   const result = await updateLxSource(c.env.DB).catch(e => ({ ok: false, message: e.message }))
   return c.json({ code: 200, data: result })
 })
+
+// 常数时间字符串比较，避免通过响应耗时逐字符猜出令牌。参数：a/b - 待比较字符串
+function timingSafeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
 
 app.get('/api/song/lyrics', async (c) => {
   const platform = c.req.query('platform')
@@ -559,58 +580,67 @@ const PROXY_HEADERS = {
   'Referer': 'https://www.bilibili.com/'
 }
 
-// 补全协议相对地址（B站封面常是 //i0.hdslb.com/... 形式，fetch 无法解析）
-function normalizeTarget(rawUrl) {
-  let target = decodeURIComponent(rawUrl)
-  if (target.startsWith('//')) target = 'https:' + target
-  return target
-}
-
+// 代理已收紧（见 shared/proxy-core.js）：只允许已知平台 CDN 域名，
+// 复用 SSRF 校验、重定向逐跳复检、响应头超时与体积上限，
+// Content-Type 只放行图片/音频，防止借本站域名托管任意内容或探测内网。
+// 临时放行新域名：Worker vars 里设 PROXY_EXTRA_HOSTS（逗号分隔后缀）
 app.get('/api/proxy/image', async (c) => {
   const url = c.req.query('url')
-  if (!url) return c.json({ code: 400, message: 'url required' })
+  if (!url) return c.json({ code: 400, message: 'url required' }, 400)
   try {
-    const upstream = await fetch(normalizeTarget(url), { headers: PROXY_HEADERS })
-    if (!upstream.ok) return c.json({ code: 502, message: 'proxy failed' }, 502)
+    const upstream = await fetchProxyTarget(decodeURIComponent(url), {
+      headers: PROXY_HEADERS,
+      extraHosts: parseExtraHosts(c.env.PROXY_EXTRA_HOSTS),
+      maxBytes: PROXY_IMAGE_MAX_BYTES
+    })
+    const contentType = allowedProxyContentType('image', upstream.headers.get('content-type'))
+    if (!contentType) return c.json({ code: 502, message: 'upstream is not an image' }, 502)
     // Workers 下直接把上游 body 流式转给客户端，无需 Readable.fromWeb().pipe()
     return new Response(upstream.body, {
       headers: {
-        'Content-Type': upstream.headers.get('content-type') || 'image/jpeg',
+        'Content-Type': contentType,
         'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'public, max-age=86400'
+        'Cache-Control': 'public, max-age=86400',
+        // 禁止浏览器把响应嗅探成 HTML 等其他类型在本域执行
+        'X-Content-Type-Options': 'nosniff'
       }
     })
   } catch (e) {
-    return c.json({ code: 500, message: e.message }, 500)
+    return c.json({ code: e.status || 502, message: e.message }, e.status || 502)
   }
 })
 
 app.get('/api/proxy/audio', async (c) => {
   const url = c.req.query('url')
-  if (!url) return c.json({ code: 400, message: 'url required' })
+  if (!url) return c.json({ code: 400, message: 'url required' }, 400)
   try {
     const range = c.req.header('range')
     const headers = { ...PROXY_HEADERS }
     // 拖动进度条依赖 Range 请求，原样转发给上游以拿到对应字节段
     if (range) headers['Range'] = range
-    const upstream = await fetch(normalizeTarget(url), { headers })
-    if (!upstream.ok && upstream.status !== 206) {
-      return c.json({ code: 502, message: 'proxy failed' }, 502)
-    }
+    const upstream = await fetchProxyTarget(decodeURIComponent(url), {
+      headers,
+      extraHosts: parseExtraHosts(c.env.PROXY_EXTRA_HOSTS),
+      maxBytes: PROXY_AUDIO_MAX_BYTES
+    })
+    const contentType = allowedProxyContentType('audio', upstream.headers.get('content-type') || 'audio/mpeg')
+    if (!contentType) return c.json({ code: 502, message: 'upstream is not audio' }, 502)
     const resHeaders = new Headers({
       'Access-Control-Allow-Origin': '*',
       'Cache-Control': 'public, max-age=3600',
       'Accept-Ranges': 'bytes',
-      'Content-Type': upstream.headers.get('content-type') || 'audio/mpeg'
+      'Content-Type': contentType,
+      'X-Content-Type-Options': 'nosniff'
     })
     // Content-Length / Content-Range 原样透传：前端进度条与断点续播依赖它们；
     // body 是原封不动的上游流，长度必然一致，手动设置是安全的
     if (upstream.headers.get('content-length')) resHeaders.set('Content-Length', upstream.headers.get('content-length'))
     if (upstream.headers.get('content-range')) resHeaders.set('Content-Range', upstream.headers.get('content-range'))
-    // 客户端带 Range 时按 206 返回（与 Node 版行为一致）
-    return new Response(upstream.body, { status: range ? 206 : upstream.status, headers: resHeaders })
+    // 以上游实际状态为准：带 Range 但上游回 200 全量时不能谎报 206，
+    // 否则播放器会按字节段解析整首歌导致进度错乱
+    return new Response(upstream.body, { status: upstream.status, headers: resHeaders })
   } catch (e) {
-    return c.json({ code: 500, message: e.message }, 500)
+    return c.json({ code: e.status || 502, message: e.message }, e.status || 502)
   }
 })
 
@@ -681,19 +711,8 @@ app.get('/downloads/:name', async (c) => {
   return new Response(obj.body, { headers })
 })
 
-// 定时任务：北京时间每天 0 点（cron 0 16 * * *）拉取 pdone/lx-music-source
-// 的最新音源脚本入库。上游接口失效后社区会更新脚本，定时跟进即"音乐源自动保鲜"；
-// 更新失败时保留当前可用版本，不影响线上解析。
-async function scheduledLxSourceUpdate(event, env, ctx) {
-  if (!env.DB) return
-  ctx.waitUntil(updateLxSource(env.DB).then(result => {
-    console.log(`[lx-source] 定时更新: ok=${result.ok} version=${result.version} ${result.message}`)
-  }).catch(e => {
-    console.error('[lx-source] 定时更新失败:', e.message)
-  }))
-}
-
+// 不再设 scheduled 定时任务：音源脚本已固定版本，升级走人工审查 +
+// 带 LX_UPDATE_TOKEN 的 POST /api/lx-source/update（见上方端点注释）
 export default {
-  fetch: app.fetch,
-  scheduled: scheduledLxSourceUpdate
+  fetch: app.fetch
 }

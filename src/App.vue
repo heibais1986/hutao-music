@@ -142,6 +142,8 @@ onMounted(() => {
   // 恢复登录态并同步一次云端收藏；未登录时完全走本地逻辑，不发起账号请求
   initFavoriteSync()
   initAudioCache()
+  // 后台刷新 lx 音源脚本到固定版（仅原生容器内生效，失败静默不阻塞启动）
+  refreshLxSourceInBackground()
   useAccountStore().restore()
   if ('Capacitor' in window) checkForUpdate()
 })

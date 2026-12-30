@@ -12,6 +12,8 @@ import audioRouter from './routes/audio.js'
 import recognizeRouter from './routes/recognize.js'
 import similarRouter from './routes/similar.js'
 import accessLogger from './access-log.js'
+// 代理收紧：域名白名单 + SSRF 校验 + 超时/体积/类型限制（与 Worker 版共用）
+import { fetchProxyTarget, allowedProxyContentType, parseExtraHosts, PROXY_IMAGE_MAX_BYTES, PROXY_AUDIO_MAX_BYTES } from '../shared/proxy-core.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const app = express()
@@ -40,27 +42,38 @@ app.use('/api', recognizeRouter)
 // 单曲电台：/api/similar（以一首歌为种子返回相似歌曲，网页版与 App 共用）
 app.use('/api/similar', similarRouter)
 
+// 防盗链代理已收紧（见 shared/proxy-core.js）：只允许已知平台 CDN 域名，
+// 复用 SSRF 校验、重定向逐跳复检、响应头超时与体积上限，Content-Type
+// 只放行图片/音频。旧实现是任意 URL 的开放代理，可探内网、借本站域名
+// 托管任意内容。临时放行新域名：环境变量 PROXY_EXTRA_HOSTS（逗号分隔后缀）
+const PROXY_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+  'Referer': 'https://www.bilibili.com/'
+}
+
 app.get('/api/proxy/image', async (req, res) => {
   const { url } = req.query
   if (!url) return res.status(400).json({ code: 400, message: 'url required' })
   try {
-    // B站等来源的封面常是协议相对地址（//i0.hdslb.com/...），fetch 无法解析，需补全协议
-    let target = decodeURIComponent(url)
-    if (target.startsWith('//')) target = 'https:' + target
-    const imageRes = await fetch(target, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-        'Referer': 'https://www.bilibili.com/'
-      }
+    const upstream = await fetchProxyTarget(decodeURIComponent(url), {
+      headers: PROXY_HEADERS,
+      extraHosts: parseExtraHosts(process.env.PROXY_EXTRA_HOSTS),
+      maxBytes: PROXY_IMAGE_MAX_BYTES
     })
-    if (!imageRes.ok) return res.status(502).json({ code: 502, message: 'proxy failed' })
-    const contentType = imageRes.headers.get('content-type') || 'image/jpeg'
+    const contentType = allowedProxyContentType('image', upstream.headers.get('content-type'))
+    if (!contentType) return res.status(502).json({ code: 502, message: 'upstream is not an image' })
     res.setHeader('Content-Type', contentType)
     res.setHeader('Access-Control-Allow-Origin', '*')
     res.setHeader('Cache-Control', 'public, max-age=86400')
-    Readable.fromWeb(imageRes.body).pipe(res)
+    // 禁止浏览器把响应嗅探成 HTML 等其他类型在本域执行
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    const stream = Readable.fromWeb(upstream.body)
+    // 客户端断开时销毁上游流，避免连接与带宽被已无人接收的响应占住
+    req.on('close', () => stream.destroy())
+    stream.on('error', () => { try { res.destroy() } catch { /* 客户端已断开 */ } })
+    stream.pipe(res)
   } catch (e) {
-    res.status(500).json({ code: 500, message: e.message })
+    res.status(e.status || 502).json({ code: e.status || 502, message: e.message })
   }
 })
 
@@ -68,34 +81,32 @@ app.get('/api/proxy/audio', async (req, res) => {
   const { url } = req.query
   if (!url) return res.status(400).json({ code: 400, message: 'url required' })
   try {
-    const fetchHeaders = {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-      'Referer': 'https://www.bilibili.com/'
-    }
+    const fetchHeaders = { ...PROXY_HEADERS }
     if (req.headers.range) fetchHeaders['Range'] = req.headers.range
-    // 与图片代理一样补全协议相对地址，避免解析失败
-    let target = decodeURIComponent(url)
-    if (target.startsWith('//')) target = 'https:' + target
-    const response = await fetch(target, { headers: fetchHeaders })
-    if (!response.ok && response.status !== 206) return res.status(502).json({ code: 502, message: 'proxy failed' })
+    const upstream = await fetchProxyTarget(decodeURIComponent(url), {
+      headers: fetchHeaders,
+      extraHosts: parseExtraHosts(process.env.PROXY_EXTRA_HOSTS),
+      maxBytes: PROXY_AUDIO_MAX_BYTES
+    })
+    const contentType = allowedProxyContentType('audio', upstream.headers.get('content-type') || 'audio/mpeg')
+    if (!contentType) return res.status(502).json({ code: 502, message: 'upstream is not audio' })
     res.setHeader('Access-Control-Allow-Origin', '*')
     res.setHeader('Cache-Control', 'public, max-age=3600')
     res.setHeader('Accept-Ranges', 'bytes')
-    const contentType = response.headers.get('content-type') || 'audio/mpeg'
     res.setHeader('Content-Type', contentType)
-    if (response.headers.get('content-length')) res.setHeader('Content-Length', response.headers.get('content-length'))
-    if (response.headers.get('content-range')) res.setHeader('Content-Range', response.headers.get('content-range'))
-    if (req.headers.range) {
-      res.status(206)
-    }
-    Readable.fromWeb(response.body).pipe(res)
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    if (upstream.headers.get('content-length')) res.setHeader('Content-Length', upstream.headers.get('content-length'))
+    if (upstream.headers.get('content-range')) res.setHeader('Content-Range', upstream.headers.get('content-range'))
+    // 以上游实际状态为准：带 Range 但上游回 200 全量时不能谎报 206，
+    // 否则播放器会按字节段解析整首歌导致进度错乱（旧实现无条件回 206）
+    res.status(upstream.status)
+    const stream = Readable.fromWeb(upstream.body)
+    req.on('close', () => stream.destroy())
+    stream.on('error', () => { try { res.destroy() } catch { /* 客户端已断开 */ } })
+    stream.pipe(res)
   } catch (e) {
-    res.status(500).json({ code: 500, message: e.message })
+    res.status(e.status || 502).json({ code: e.status || 502, message: e.message })
   }
-})
-
-app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', time: new Date().toISOString() })
 })
 
 // APK 版本检查：读 server/downloads/version.json，返回最新版本与安装包下载地址

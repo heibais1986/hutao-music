@@ -65,6 +65,8 @@ npm install --prefix server
 
 # 3. 同时启动前端(5173) + 后端(3001)
 npm run dev:all
+npm test        # 单元 + 安全回归 + 服务端冒烟测试（node --test，零额外依赖）
+npm run lint    # ESLint：拦未定义变量等运行时错误
 # 单独启动：
 #   npm run dev        # 前端，访问 http://localhost:5173，/api 自动代理到 3001
 #   npm run server     # 后端，访问 http://localhost:3001
@@ -342,9 +344,15 @@ GET /api/similar?platform=网易云音乐&songId=1824045033&title=起风了&arti
 | `GET /api/song/...` | 播放地址 / 歌词 / 音质探测 |
 | `GET /api/similar?platform=&songId=&title=&artist=` | 单曲电台：按种子歌返回一批相似歌曲（详见下文） |
 | `POST /api/recognize` | 听歌识曲（请求体为 16k 单声道 WAV，返回听到的歌词与候选歌曲） |
-| `GET /api/proxy/image?url=` | 图片防盗链代理 |
-| `GET /api/proxy/audio?url=` | 音频防盗链代理（流式转发，支持 Range） |
+| `GET /api/proxy/image?url=` | 图片防盗链代理（仅已知平台 CDN 域名白名单，见 `shared/proxy-core.js`） |
+| `GET /api/proxy/audio?url=` | 音频防盗链代理（流式转发，支持 Range；域名白名单同上） |
 | `GET /api/health` | 健康检查 |
+
+## 隐私说明
+
+- 账号数据（用户名、密码哈希、收藏记录）与收藏歌曲的云端音频副本仅保存在部署者自己的服务器 / Cloudflare 账户中；音频副本读取需登录态签发的短时链接（2 小时有效），取消收藏后副本同步删除
+- 访问统计只记录打码后的 IP 网段（IPv4 保留前三段）、粗粒度地区、设备/浏览器类型与接口访问计数，保留 90 天后自动清理；访客 IP 不会发送给任何第三方归属地接口
+- 搜索、播放等请求会按功能需要转发到各音乐平台与第三方解析接口，其数据处理以对方政策为准
 
 ## 免责声明
 

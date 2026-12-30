@@ -1,12 +1,15 @@
 // 访问日志模块：聚合记录每个访问者（按 IP）的访问次数、地理位置、网络状态与设备信息，
 // 定期落盘到 server/log/ 目录，供站长查看用户访问概况。
 // 设计说明：
-// - 以 IP 为维度聚合计数与首尾访问时间，避免高频请求刷爆磁盘
-// - 外部 IPv4 尝试在线解析地理位置（国内接口优先，失败降级 unknown）
-// - 设备/网络信息从 User-Agent 与连接信息解析，录音存内存，周期 flush
+// - 以打码后的 IP 网段为维度聚合计数与首尾访问时间，避免高频请求刷爆磁盘
+// - 脱敏：IP 入库前打码（IPv4 保留 /24），不把访客 IP 发给第三方归属地接口
+//   （Node 版因此不再记录精确归属地/运营商，只保留内网/本机标注）
+// - 路径动态段归一化，记录保留 90 天自动清理（见 shared/access-log-core.js）
+// - 设备/网络信息从 User-Agent 解析，存内存，周期 flush
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'fs'
 import { resolve, dirname } from 'path'
 import { fileURLToPath } from 'url'
+import { maskIp, sanitizeLogPath, ACCESS_LOG_RETENTION_DAYS } from '../shared/access-log-core.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 // 日志目录：server/log
@@ -17,8 +20,6 @@ const OUT_FILE = resolve(LOG_DIR, 'access.json')
 const HISTORY_DIR = resolve(LOG_DIR, 'history')
 // 聚合数据每隔多少毫秒落盘一次
 const FLUSH_INTERVAL = 30000
-// 在线 IP 归属地接口超时（毫秒）
-const GEO_TIMEOUT = 4000
 
 mkdirSync(LOG_DIR, { recursive: true })
 mkdirSync(HISTORY_DIR, { recursive: true })
@@ -79,9 +80,14 @@ async function record(req) {
   if (req.path === '/api/health') return
   // 常见静态资源扩展名：不动用 bulk 匹配，快速判断
   if (/\.(js|css|png|jpe?g|gif|svg|ico|woff2?|ttf|eot|map|json)(\?|$)/i.test(req.path)) return
-  // 支持 x-forwarded-for（Nginx 反代时取真实客户端 IP）
-  const xff = req.headers['x-forwarded-for']
-  const ip = (xff ? String(xff).split(',')[0].trim() : (req.socket?.remoteAddress || '')).replace(/^::ffff:/, '')
+  // 客户端 IP：默认只信 socket 地址；反代部署设 TRUST_PROXY=1 后才采信转发头，
+  // 否则直连者可伪造 X-Forwarded-For 污染统计。入库前打码到网段粒度
+  let rawIp = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '')
+  if (process.env.TRUST_PROXY === '1') {
+    const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
+    rawIp = xff || String(req.headers['x-real-ip'] || '').trim() || rawIp
+  }
+  const ip = maskIp(rawIp)
   const ua = req.headers['user-agent'] || ''
   // 前端通过 api.js 上报真实网络类型（wifi/4g/3g/2g），有则覆盖 UA 猜测
   const reportedNetwork = String(req.headers['x-network-type'] || '').trim()
@@ -91,7 +97,8 @@ async function record(req) {
   // 生成本次记录字段（不记录查询参数，避免入库搜索关键词等敏感信息）
   const entry = {
     method: req.method,
-    path: req.path,
+    // 路径动态段归一化，避免把音频 key 等标识写进日志
+    path: sanitizeLogPath(req.path),
     at: now.toISOString()
   }
 
@@ -104,7 +111,7 @@ async function record(req) {
       firstSeen: hist.firstSeen || now.toISOString(),
       lastSeen: now.toISOString(),
       // 优先用本次上报/新解析的网络类型，历史值仅作无上报时的兜底
-      geo: hist.geo || localGeoLabel(ip),
+      geo: localGeoLabel(rawIp),
       isp: hist.isp || '',
       network: network || hist.network || '',
       device: device || hist.device || '',
@@ -113,8 +120,6 @@ async function record(req) {
       paths: (hist.paths || {})
     }
     stats.set(ip, s)
-    // 首次见到该 IP：异步解析归属地（内网地址跳过在线解析）
-    resolveGeo(ip, s)
   } else {
     s.requests++
     s.lastSeen = now.toISOString()
@@ -135,48 +140,26 @@ function localGeoLabel(ip) {
   return ''
 }
 
-// 判定是否为外部 IPv4（可在线解析归属地）：内网/本机/IPv6 均返回 false
-function isExternalIPv4(ip) {
-  if (!ip || ip === 'unknown' || ip.includes(':')) return false
-  if (ip === '127.0.0.1' || ip.startsWith('10.') || ip.startsWith('192.168.') || ip.startsWith('172.')) return false
-  return true
-}
-
-// 在线解析 IP 归属地：优先 ipinfo.io（精度高），失败回退 ip-api.com。
-// 内网/本机地址已在上游标注，无需在线解析（这里只处理外网 IPv4）
-async function resolveGeo(ip, s) {
-  if (!isExternalIPv4(ip)) return
-  // 接口一：ipinfo.io（精度高，包含 ASN/运营商信息）
-  try {
-    const res = await fetch(`https://ipinfo.io/${ip}/json`, {
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(GEO_TIMEOUT)
-    })
-    const json = await res.json()
-    if (json?.city) {
-      // 拼接为 "国家 省份 城市" 格式
-      s.geo = [json.country, json.region, json.city].filter(Boolean).join(' ')
-      // 从 org 字段提取运营商（格式：ASxxxx 运营商名）
-      s.isp = (json.org || '').replace(/^AS\d+\s+/, '') || ''
-      return
-    }
-  } catch { /* 该接口失败则继续尝试下一个 */ }
-  // 接口二：ip-api.com（UTF-8，国际可访问，兜底）
-  try {
-    const res = await fetch(`http://ip-api.com/json/${ip}?lang=zh-CN&fields=status,country,regionName,city,isp`, {
-      signal: AbortSignal.timeout(GEO_TIMEOUT)
-    })
-    const json = await res.json()
-    if (json?.status === 'success') {
-      s.geo = [json.country, json.regionName, json.city].filter(Boolean).join(' ')
-      s.isp = json.isp || ''
-    }
-  } catch { /* 全部失败则保留 unknown */ }
-}
-
 // 将内存聚合数据落盘
 function flush() {
   const now = new Date()
+  // 保留期清理：90 天未访问的记录删除；历史文件里若留有未打码的完整 IP，
+  // 一并打码合并，避免旧数据继续以完整 IP 形式留在磁盘上
+  const cutoff = new Date(now - ACCESS_LOG_RETENTION_DAYS * 86400000).toISOString()
+  for (const [ip, s] of stats) {
+    if (s.lastSeen < cutoff) stats.delete(ip)
+  }
+  const cleaned = {}
+  for (const [ip, rec] of Object.entries(persisted)) {
+    if ((rec.lastSeen || '') < cutoff) continue
+    const masked = maskIp(ip)
+    if (!cleaned[masked]) cleaned[masked] = rec
+    else {
+      cleaned[masked].requests = (cleaned[masked].requests || 0) + (rec.requests || 0)
+      if ((rec.lastSeen || '') > (cleaned[masked].lastSeen || '')) cleaned[masked].lastSeen = rec.lastSeen
+    }
+  }
+  persisted = cleaned
   for (const [ip, s] of stats) {
     // 合并历史与本次数据，写入总数与最近状态
     persisted[ip] = {

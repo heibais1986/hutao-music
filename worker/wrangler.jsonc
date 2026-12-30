@@ -61,11 +61,16 @@
   // 先到控制台 Workers AI 页面激活一次。本地 wrangler dev 会直接调用线上的 AI 服务
   "ai": {
     "binding": "AI"
-  },
-
-  // 定时任务：北京时间每天 0 点（UTC 16:00）拉取 pdone/lx-music-source 的最新音源脚本
-  // 更新 lx 动态音源（D1 内的脚本内容），上游接口失效后跟随社区更新自动保鲜
-  "triggers": {
-    "crons": ["0 16 * * *"]
   }
+
+  // 不再设 cron 定时任务：lx 音源脚本已固定版本（shared/lx-source-pin.js），
+  // 自动跟随上游更新等于把远程代码执行权交给上游仓库与镜像站。
+  // 升级固定版本后，手动刷新 D1 中的脚本（需先配置管理员令牌）：
+  //   npx wrangler secret put LX_UPDATE_TOKEN
+  //   curl -X POST -H "Authorization: Bearer <令牌>" https://<域名>/api/lx-source/update
+  // 云端音频签名密钥（必须配置，否则副本固化/播放会被拒绝）：
+  //   npx wrangler secret put AUDIO_SIGNING_SECRET
+  // 每用户云端配额可用 vars 的 AUDIO_QUOTA_BYTES 调整（字节，0=不限制，默认 2 GiB）。
+  // 临时放行代理白名单外域名（逗号分隔后缀）可用 vars 的 PROXY_EXTRA_HOSTS，
+  // 例如 "vars": { "PROXY_EXTRA_HOSTS": "example-cdn.com" }
 }

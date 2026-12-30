@@ -54,3 +54,15 @@
   顶部/底部固定元素必须用 `env(safe-area-inset-*)` 让出安全区，否则 iOS 状态栏会压住顶栏标题、Home 指示条会压住 TabBar。
   `index.html` 的 viewport 必须带 `viewport-fit=cover`，否则 `env()` 恒为 0（已有代码里的安全区写法会静默失效）。
   平台无刘海/无状态栏重叠时 `env()` 为 0，取值与未适配时一致。
+
+## 安全（必须遵守）
+- lx 音源脚本在 Worker / Node / App WebView 里以 `new Function` 执行，能触及 `globalThis`、`fetch` 与含登录 token 的 `localStorage`。版本固定在 `shared/lx-source-pin.js`（commit + SHA-256），**禁止改回自动跟随上游 main 或使用 gh-proxy 等镜像**；升级走该文件注释里的人工审查流程，部署后用带 `LX_UPDATE_TOKEN` 的 `POST /api/lx-source/update` 刷新 D1。
+- `/api/proxy/image|audio` 只允许 `shared/proxy-core.js` 白名单内的平台 CDN 域名（Node 与 Worker 共用同一份校验）；新增平台时把其 CDN 后缀加进白名单，不要放开为任意 URL。临时放行用环境变量 `PROXY_EXTRA_HOSTS`。
+- 云端音频副本读取必须带短时签名（`shared/audio-signing.js`，密钥环境变量 `AUDIO_SIGNING_SECRET`，未配置时 fail closed）；收藏记录只存 key 不存签名地址。每用户配额默认 2 GiB（`AUDIO_QUOTA_BYTES` 可调），取消收藏在收藏同步时删除副本。**禁止恢复「凭 key 直接下载」或 `public, immutable` 缓存。**
+- 登录/注册限流在 `shared/rate-limit.js`（登录按 IP+用户名计失败，注册按 IP）；Worker 多 isolate 下计数不精确，生产需再叠加 Cloudflare Rate Limiting 规则。Node 反代部署需设 `TRUST_PROXY=1` 才会采信转发头取真实 IP。
+- 访问日志必须脱敏（`shared/access-log-core.js`）：IP 打码到网段、路径动态段归一化、保留 90 天；**禁止把访客 IP 发给第三方归属地接口**（Worker 用 `request.cf` 粗粒度地区，Node 不解析归属地）。
+
+## 测试与 CI（必须遵守）
+- 改 `shared/` 核心、安全相关逻辑（代理/签名/限流/日志脱敏/lx 固定版）或账号/音频路由时，同步补/改 `tests/` 下的用例；安全约定有对应回归断言在 `tests/security.test.js`，不要为了过测试而放宽断言。
+- 提交前本地跑 `npm run lint && npm test && npm run build`；CI（`.github/workflows/ci.yml`）在 push/PR 时自动跑 lint、测试、前端构建与 Worker dry-run 打包，红了先修再合并。
+- lint 只把运行时错误类规则设为 error，未使用变量等存量风格问题为 warn；新代码不要新增 warn。

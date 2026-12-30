@@ -42,8 +42,12 @@ export function newUserId() {
   return randomHex(16)
 }
 
-export function findUserByUsername(username) {
-  return read().users.find(u => u.username === username) || null
+// 按规范化（小写）用户名查询全部匹配账号：新账号存的已是小写，
+// 存量混合大小写账号靠不敏感比较兼容；存量同名多账号时返回多个，
+// 登录时逐个验密码、命中哪个进哪个（与 Worker 版行为一致）
+export function findUsersByUsername(username) {
+  const target = String(username || '').toLowerCase()
+  return read().users.filter(u => String(u.username || '').toLowerCase() === target)
 }
 
 export function findUserById(id) {
@@ -52,7 +56,8 @@ export function findUserById(id) {
 
 export function createUser({ id, username, passwordHash, createdAt }) {
   const data = read()
-  if (data.users.some(u => u.username === username)) return null
+  // 查重同样大小写不敏感，防止注册出 Alice/alice 两个账号
+  if (data.users.some(u => String(u.username || '').toLowerCase() === String(username).toLowerCase())) return null
   data.users.push({ id, username, passwordHash, createdAt })
   write(data)
   return { id, username }
