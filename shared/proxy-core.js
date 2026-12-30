@@ -72,7 +72,7 @@ export function validateProxyUrl(raw, extraHosts = []) {
   if (target.startsWith('//')) target = `https:${target}`
   const check = validateSourceUrl(target)
   if (check.error) return { url: '', error: check.error }
-  let host = ''
+  let host
   try { host = new URL(check.url).hostname } catch { return { url: '', error: '源地址格式不正确' } }
   if (!isAllowedProxyHost(host, extraHosts)) {
     return { url: '', error: `代理域名不在白名单内：${host}` }

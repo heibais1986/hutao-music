@@ -65,6 +65,8 @@ npm install --prefix server
 
 # 3. 同时启动前端(5173) + 后端(3001)
 npm run dev:all
+npm test        # 单元 + 安全回归 + 服务端冒烟测试（node --test，零额外依赖）
+npm run lint    # ESLint：拦未定义变量等运行时错误
 # 单独启动：
 #   npm run dev        # 前端，访问 http://localhost:5173，/api 自动代理到 3001
 #   npm run server     # 后端，访问 http://localhost:3001

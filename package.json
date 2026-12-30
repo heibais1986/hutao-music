@@ -12,10 +12,16 @@
     "build:server": "cd server && npm install",
     "start": "node server/index.js",
     "worker:dev": "npm run build && cd worker && npm run dev",
-    "worker:deploy": "npm run build && cd worker && npm run deploy"
+    "worker:deploy": "npm run build && cd worker && npm run deploy",
+    "test": "node --test \"tests/*.test.js\"",
+    "lint": "eslint src shared server worker tests eslint.config.js"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "concurrently": "^10.0.4",
+    "eslint": "^10.17.0",
+    "eslint-plugin-vue": "^10.14.0",
+    "globals": "^17.15.1",
     "typescript": "~6.0.2",
     "vite": "^8.1.1"
   },
@@ -30,5 +36,8 @@
     "pinia": "^2.3.1",
     "vue": "^3.5.40",
     "vue-router": "^4.6.4"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
