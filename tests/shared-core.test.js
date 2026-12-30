@@ -24,8 +24,9 @@ test('密码哈希可验证且错误密码被拒绝', async () => {
 })
 
 test('用户名与密码校验规则', () => {
-  // 现行契约：只去首尾空白，大小写敏感（Alice 与 alice 是两个账号）
-  assert.equal(normalizeUsername('  Alice '), 'Alice')
+  // 用户名大小写不敏感：规范化统一小写（注册 Alice 后 alice/ALICE 都能登录）
+  assert.equal(normalizeUsername('  Alice '), 'alice')
+  assert.equal(normalizeUsername('ALICE'), normalizeUsername('alice'))
   assert.equal(validateUsername('alice'), null)
   assert.notEqual(validateUsername('ab'), null)
   assert.notEqual(validateUsername('a b c'), null)

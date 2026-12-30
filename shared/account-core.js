@@ -86,8 +86,12 @@ export async function verifyPassword(password, stored) {
   }
 }
 
+// 用户名大小写不敏感：规范化时统一转小写再存储/查询，
+// 注册 Alice 后用 alice / ALICE 都能登录，且不能再注册出同名不同大小写的账号。
+// 存量混合大小写账号靠两端查询时的不敏感匹配兼容（见 worker/server 的 findUsersByName），
+// 无需迁移数据；若存量已有 Alice 与 alice 两个账号，登录时按密码匹配到对应那个。
 export function normalizeUsername(name) {
-  return String(name ?? '').trim()
+  return String(name ?? '').trim().toLowerCase()
 }
 
 export function validateUsername(name) {

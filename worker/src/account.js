@@ -37,9 +37,14 @@ function parseBearer(c) {
   return h.slice(prefix.length).trim()
 }
 
-async function findUserByName(db, username) {
-  return await db.prepare('SELECT id, username, password_hash FROM users WHERE username = ?1')
-    .bind(username).first() || null
+// 按规范化（小写）用户名查询全部匹配账号：新账号存的已是小写，
+// 存量混合大小写账号靠 lower() 匹配兼容；极端情况下存量有 Alice 与 alice
+// 两个账号时返回两行，登录时逐个验密码、命中哪个进哪个
+async function findUsersByName(db, username) {
+  const { results } = await db.prepare(
+    'SELECT id, username, password_hash FROM users WHERE lower(username) = ?1'
+  ).bind(username).all()
+  return results || []
 }
 
 async function findUserById(db, id) {
@@ -125,7 +130,7 @@ export function registerAccountRoutes(app) {
     const regCheck = registerLimiter.check(regKey)
     if (regCheck.limited) return tooMany(c, regCheck.retryAfterSec)
     registerLimiter.hit(regKey)
-    if (await findUserByName(c.env.DB, username)) return fail(c, 409, '该用户名已被注册')
+    if ((await findUsersByName(c.env.DB, username)).length) return fail(c, 409, '该用户名已被注册')
     const passwordHash = await hashPassword(password)
     const user = await createUser(c.env.DB, username, passwordHash)
     if (!user) return fail(c, 409, '该用户名已被注册')
@@ -143,11 +148,19 @@ export function registerAccountRoutes(app) {
     const loginKey = `login:${clientIp(c)}:${username}`
     const loginCheck = loginLimiter.check(loginKey)
     if (loginCheck.limited) return tooMany(c, loginCheck.retryAfterSec)
-    const user = await findUserByName(c.env.DB, username)
-    // 用户名不存在时也做一次等量 PBKDF2 运算，避免通过响应耗时枚举已注册用户名
+    const candidates = await findUsersByName(c.env.DB, username)
+    // 用户名不存在时也做一次等量 PBKDF2 运算，避免通过响应耗时枚举已注册用户名；
+    // 存量同名多账号时逐个验密码，命中哪个进哪个
     const dummy = `pbkdf2-sha256$${PBKDF2_ITERATIONS}$${'0'.repeat(SALT_BYTES * 2)}$${'0'.repeat(KEY_BYTES * 2)}`
-    const matched = await verifyPassword(password, user?.password_hash || dummy)
-    if (!user || !matched) {
+    let user = null
+    if (!candidates.length) {
+      await verifyPassword(password, dummy)
+    } else {
+      for (const cand of candidates) {
+        if (await verifyPassword(password, cand.password_hash)) { user = cand; break }
+      }
+    }
+    if (!user) {
       loginLimiter.hit(loginKey)
       return fail(c, 401, '用户名或密码错误')
     }

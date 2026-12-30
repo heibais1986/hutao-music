@@ -75,6 +75,15 @@ test('注册并登录', async () => {
   assert.ok(token && userId)
 })
 
+test('用户名大小写不敏感：换大小写可登录、不能重复注册', async () => {
+  const upper = USERNAME.toUpperCase()
+  const login = await call('POST', '/api/auth/login', { username: upper, password: 'secret123' })
+  assert.equal(login.status, 200)
+  assert.equal(login.data.data.user.id, userId)
+  const dup = await call('POST', '/api/auth/register', { username: upper, password: 'other-pass' })
+  assert.equal(dup.status, 409)
+})
+
 test('登录失败限流：10 次失败后 429，正确密码也被锁', async () => {
   const codes = []
   for (let i = 0; i < 11; i++) {

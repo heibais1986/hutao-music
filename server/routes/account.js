@@ -85,7 +85,7 @@ router.post('/auth/register', async (req, res) => {
   const regCheck = registerLimiter.check(regKey)
   if (regCheck.limited) return tooMany(res, regCheck.retryAfterSec)
   registerLimiter.hit(regKey)
-  if (store.findUserByUsername(username)) return fail(res, 409, '该用户名已被注册')
+  if (store.findUsersByUsername(username).length) return fail(res, 409, '该用户名已被注册')
   const passwordHash = await hashPassword(password)
   const user = store.createUser({ id: store.newUserId(), username, passwordHash, createdAt: new Date().toISOString() })
   if (!user) return fail(res, 409, '该用户名已被注册')
@@ -99,11 +99,19 @@ router.post('/auth/login', async (req, res) => {
   const loginKey = `login:${clientIp(req)}:${username}`
   const loginCheck = loginLimiter.check(loginKey)
   if (loginCheck.limited) return tooMany(res, loginCheck.retryAfterSec)
-  const user = store.findUserByUsername(username)
-  // 用户名不存在时也做一次等量 PBKDF2 运算，避免通过响应耗时枚举已注册用户名
+  const candidates = store.findUsersByUsername(username)
+  // 用户名不存在时也做一次等量 PBKDF2 运算，避免通过响应耗时枚举已注册用户名；
+  // 存量同名多账号时逐个验密码，命中哪个进哪个
   const dummy = `pbkdf2-sha256$${PBKDF2_ITERATIONS}$${'0'.repeat(SALT_BYTES * 2)}$${'0'.repeat(KEY_BYTES * 2)}`
-  const matched = await verifyPassword(password, user?.passwordHash || dummy)
-  if (!user || !matched) {
+  let user = null
+  if (!candidates.length) {
+    await verifyPassword(password, dummy)
+  } else {
+    for (const cand of candidates) {
+      if (await verifyPassword(password, cand.passwordHash)) { user = cand; break }
+    }
+  }
+  if (!user) {
     loginLimiter.hit(loginKey)
     return fail(res, 401, '用户名或密码错误')
   }
