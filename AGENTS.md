@@ -54,3 +54,7 @@
   顶部/底部固定元素必须用 `env(safe-area-inset-*)` 让出安全区，否则 iOS 状态栏会压住顶栏标题、Home 指示条会压住 TabBar。
   `index.html` 的 viewport 必须带 `viewport-fit=cover`，否则 `env()` 恒为 0（已有代码里的安全区写法会静默失效）。
   平台无刘海/无状态栏重叠时 `env()` 为 0，取值与未适配时一致。
+
+## 安全（必须遵守）
+- lx 音源脚本在 Worker / Node / App WebView 里以 `new Function` 执行，能触及 `globalThis`、`fetch` 与含登录 token 的 `localStorage`。版本固定在 `shared/lx-source-pin.js`（commit + SHA-256），**禁止改回自动跟随上游 main 或使用 gh-proxy 等镜像**；升级走该文件注释里的人工审查流程，部署后用带 `LX_UPDATE_TOKEN` 的 `POST /api/lx-source/update` 刷新 D1。
+- `/api/proxy/image|audio` 只允许 `shared/proxy-core.js` 白名单内的平台 CDN 域名（Node 与 Worker 共用同一份校验）；新增平台时把其 CDN 后缀加进白名单，不要放开为任意 URL。临时放行用环境变量 `PROXY_EXTRA_HOSTS`。

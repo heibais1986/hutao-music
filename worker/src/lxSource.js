@@ -1,6 +1,7 @@
-// lx 音源动态接入：每日定时（北京时间 0 点，cron 0 16 * * *）从
-// github.com/pdone/lx-music-source 拉取社区维护的「轻量音源」脚本存入 D1，
-// 播放地址解析时在 Worker 内以 lx 运行时垫片执行该脚本获取直链。
+// lx 音源接入：从 github.com/pdone/lx-music-source 拉取社区维护的「轻量音源」
+// 脚本存入 D1，播放地址解析时在 Worker 内以 lx 运行时垫片执行该脚本获取直链。
+// 脚本版本固定在 shared/lx-source-pin.js（commit + SHA-256），不再每日自动
+// 跟随上游 main：远程代码自动更新等于把执行权交给上游仓库与镜像站。
 //
 // 为什么需要它：第三方公共解析接口（gdstudio 等）经常失效或换域名，写死在
 // 代码里会频繁失效；而 lx-music 音源脚本由社区持续维护，上游接口失效后
@@ -12,21 +13,21 @@
 // 垫片实现成本最低，故作为首选接入源（其余源为混淆脚本，不执行）。
 //
 // 安全边界：
-// - 只拉取固定仓库路径的脚本，校验大小与特征标记后才入库；
-// - 执行环境只暴露 lx 运行时垫片（fetch 回调 + 事件注册），
-//   不暴露 DB/R2 等平台绑定与任何环境变量；
-// - 该源已人工通读审查：纯标准 JS、无 eval、网络请求全部经垫片的 fetch。
+// - 只拉取固定 commit 的脚本，SHA-256 与固定值一致才入库、才执行、才下发 App；
+// - D1 里若留有旧版（未固定时期自动更新的）脚本，哈希不匹配时拒绝执行，
+//   需用带 LX_UPDATE_TOKEN 的 POST /api/lx-source/update 刷新为固定版；
+// - 垫片只提供 lx.request/on/send，但脚本仍能触及 globalThis 与 fetch，
+//   所以真正的边界是上面的固定版本 + 哈希校验，而不是垫片本身。
 
 // 与 Node 服务端共用占位音频拦截逻辑，避免 Worker 端播放错误内容
 import { isRealAudioUrl } from '../../server/services/lxAudioVerify.js'
+// 固定版脚本的 commit / 哈希 / 地址，三端共用同一份（升级流程见该文件注释）
+import { LX_PIN_URL, LX_PIN_VERSION, LX_PIN_SHA256, isPinnedLxScript } from '../../shared/lx-source-pin.js'
 
 const SOURCE_NAME = 'qingliang'
 const SOURCE_LABEL = '轻量音源（四平台多源并行）'
-// GitHub 原始地址 + 加速镜像（与仓库 README 提供的两组链接一致）
-const SOURCE_URLS = [
-  'https://raw.githubusercontent.com/pdone/lx-music-source/main/qingliang/latest.js',
-  'https://gh-proxy.org/raw.githubusercontent.com/pdone/lx-music-source/main/qingliang/latest.js'
-]
+// 只从固定 commit 的原始地址拉取，不再使用 gh-proxy 等镜像（镜像可篡改内容）
+const SOURCE_URLS = [LX_PIN_URL]
 const MIN_SCRIPT_SIZE = 1024
 const MAX_SCRIPT_SIZE = 300 * 1024
 // 源脚本自带多线路并发与总超时（totalTimeoutMs），Worker 侧适当放大后仍需外层兜底
@@ -125,9 +126,11 @@ function initRuntime(script, version) {
   return runtime
 }
 
-// 校验脚本内容是否像有效的 lx 音源（特征标记 + 大小限制），返回元信息或 null
-function validateScript(script) {
+// 校验脚本是否为固定版（哈希一致 + 特征标记 + 大小限制），返回元信息或 null。
+// 哈希是硬门槛：上游或传输途中任何改动都会让校验失败，脚本不会入库也不会执行。
+async function validateScript(script) {
   if (typeof script !== 'string' || script.length < MIN_SCRIPT_SIZE || script.length > MAX_SCRIPT_SIZE) return null
+  if (!await isPinnedLxScript(script)) return null
   if (!script.includes('globalThis.lx') || !script.includes('EVENT_NAMES') || !script.includes('musicUrl')) return null
   const name = (script.match(/@name\s+([^\r\n*]+)/) || [])[1]?.trim() || SOURCE_NAME
   const version = (script.match(/@version\s+([^\r\n*]+)/) || [])[1]?.trim() || ''
@@ -173,9 +176,9 @@ async function updateLxSource(db) {
         continue
       }
       const script = await res.text()
-      const valid = validateScript(script)
+      const valid = await validateScript(script)
       if (!valid) {
-        result.message = '脚本校验未通过（大小或特征标记不符）'
+        result.message = '脚本校验未通过（与固定版哈希不一致或特征标记不符）'
         continue
       }
       await ensureTable(db)
@@ -225,6 +228,9 @@ export async function resolveViaLxSource(env, p) {
   if (!platformKey) return null
   const source = await getLxSource(env.DB).catch(() => null)
   if (!source || source.status !== '可用') return null
+  // 执行前再验一次哈希：D1 中可能是固定版本上线前自动更新的旧脚本，
+  // 或被其他途径改写过；不匹配就不用音源，回退官方/第三方解析链
+  if (!await isPinnedLxScript(source.script)) return null
 
   // isolate 缓存的运行时与当前脚本版本不一致（定时任务刚更新过）时重建
   if (!cachedRuntime || cachedRuntime.key !== source.version + ':' + source.fetchedAt) {
@@ -271,7 +277,7 @@ export async function resolveViaLxSource(env, p) {
 // 当前音源状态（供 /api/lx-source 观测端点使用）
 export async function getLxSourceStatus(db) {
   const source = await getLxSource(db).catch(() => null)
-  if (!source) return { configured: false, name: SOURCE_NAME, label: SOURCE_LABEL, urls: SOURCE_URLS }
+  if (!source) return { configured: false, name: SOURCE_NAME, label: SOURCE_LABEL, urls: SOURCE_URLS, pinnedVersion: LX_PIN_VERSION, pinnedSha256: LX_PIN_SHA256 }
   return {
     configured: true,
     name: source.name,
@@ -281,7 +287,11 @@ export async function getLxSourceStatus(db) {
     status: source.status,
     scriptSize: source.script.length,
     label: SOURCE_LABEL,
-    urls: SOURCE_URLS
+    urls: SOURCE_URLS,
+    pinnedVersion: LX_PIN_VERSION,
+    pinnedSha256: LX_PIN_SHA256,
+    // 入库脚本是否为当前固定版；false 时不会被执行，需手动触发更新刷新
+    isPinned: await isPinnedLxScript(source.script)
   }
 }
 

@@ -342,8 +342,8 @@ GET /api/similar?platform=网易云音乐&songId=1824045033&title=起风了&arti
 | `GET /api/song/...` | 播放地址 / 歌词 / 音质探测 |
 | `GET /api/similar?platform=&songId=&title=&artist=` | 单曲电台：按种子歌返回一批相似歌曲（详见下文） |
 | `POST /api/recognize` | 听歌识曲（请求体为 16k 单声道 WAV，返回听到的歌词与候选歌曲） |
-| `GET /api/proxy/image?url=` | 图片防盗链代理 |
-| `GET /api/proxy/audio?url=` | 音频防盗链代理（流式转发，支持 Range） |
+| `GET /api/proxy/image?url=` | 图片防盗链代理（仅已知平台 CDN 域名白名单，见 `shared/proxy-core.js`） |
+| `GET /api/proxy/audio?url=` | 音频防盗链代理（流式转发，支持 Range；域名白名单同上） |
 | `GET /api/health` | 健康检查 |
 
 ## 免责声明

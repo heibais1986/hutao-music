@@ -7,19 +7,20 @@
 // 上游接口失效后会自动更新。Worker 与 App 已接入，这里补齐 Node 版。
 //
 // 安全边界（与 Worker / App 一致）：
-// - 只拉取固定仓库路径的脚本，校验大小与特征标记后才使用；
-// - 执行环境只暴露 lx 运行时垫片（fetch 回调 + 事件注册），不暴露业务对象；
-// - 脚本经人工通读审查：MIT、无 eval、网络请求全部经垫片发出；
+// - 脚本版本固定在 shared/lx-source-pin.js（commit + SHA-256），只拉取固定版，
+//   哈希校验通过才使用；不再自动跟随上游 main，也不用 gh-proxy 等镜像；
+// - 垫片只提供 lx.request/on/send，但脚本仍能触及 globalThis 与 fetch，
+//   真正的边界是固定版本 + 哈希校验，而不是垫片本身；
 // - 每次执行完立即从 globalThis 移除注入对象，且不缓存脚本中的任何外部状态。
 
 // 拦截音源回落的固定占位音频（详见 lxAudioVerify.js）
 import { isRealAudioUrl } from './lxAudioVerify.js'
+// 固定版脚本的地址与哈希校验，三端共用同一份（升级流程见该文件注释）
+import { LX_PIN_URL, isPinnedLxScript } from '../../shared/lx-source-pin.js'
 
-const SOURCE_URLS = [
-  'https://raw.githubusercontent.com/pdone/lx-music-source/main/qingliang/latest.js',
-  'https://gh-proxy.org/raw.githubusercontent.com/pdone/lx-music-source/main/qingliang/latest.js'
-]
-const SCRIPT_TTL_MS = 20 * 60 * 60 * 1000 // 20 小时：跨过每天 0 点后的首次解析自动刷新
+// 只从固定 commit 的原始地址拉取（内容不可变且有哈希兜底）
+const SOURCE_URLS = [LX_PIN_URL]
+const SCRIPT_TTL_MS = 20 * 60 * 60 * 1000 // 20 小时：到期后重新拉取固定版并校验哈希
 const RESOLVE_TIMEOUT_MS = 15000
 const MIN_SCRIPT_SIZE = 1024
 const MAX_SCRIPT_SIZE = 300 * 1024
@@ -37,16 +38,17 @@ const QUALITY_TO_LX = { standard: '128k', high: '320k', lossless: 'flac' }
 let cachedSource = null // { script, version, name, fetchedAt }
 let cachedRuntime = null // { key, resolve }
 
-// 校验脚本文本是否像有效的 lx 音源（大小 + 特征标记），返回元信息或 null
-function validateScript(script) {
+// 校验脚本是否为固定版（哈希一致 + 大小 + 特征标记），返回元信息或 null
+async function validateScript(script) {
   if (typeof script !== 'string' || script.length < MIN_SCRIPT_SIZE || script.length > MAX_SCRIPT_SIZE) return null
+  if (!await isPinnedLxScript(script)) return null
   if (!script.includes('globalThis.lx') || !script.includes('EVENT_NAMES') || !script.includes('musicUrl')) return null
   const name = (script.match(/@name\s+([^\r\n*]+)/) || [])[1]?.trim() || 'qingliang'
   const version = (script.match(/@version\s+([^\r\n*]+)/) || [])[1]?.trim() || ''
   return { script, name, version }
 }
 
-// 确保音源脚本就绪：缓存未过期直接用，否则按 GitHub raw → gh-proxy 顺序刷新。
+// 确保音源脚本就绪：缓存未过期直接用，否则从固定 commit 地址重新拉取并校验哈希。
 // 参数：force - 是否强制刷新；返回脚本文稿元信息或 null（全部拉取失败时退回旧缓存）
 async function ensureLxSource(force = false) {
   if (cachedSource && !force && Date.now() - cachedSource.fetchedAt < SCRIPT_TTL_MS) return cachedSource
@@ -54,7 +56,7 @@ async function ensureLxSource(force = false) {
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(20000) })
       if (!res.ok) continue
-      const valid = validateScript(await res.text())
+      const valid = await validateScript(await res.text())
       if (!valid) continue
       cachedSource = { ...valid, fetchedAt: Date.now() }
       cachedRuntime = null // 脚本变更后重建运行时

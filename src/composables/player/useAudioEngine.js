@@ -56,10 +56,10 @@ export function useAudioEngine(rt) {
   // 当前播放用的是服务器副本：副本读取失败时先退回原解析链重播，而不是直接跳下一首
   let cloudRetryPending = false
 
-  // 给 https 直链生成代理回退地址（与后端 /api/proxy/s.audio 包装逻辑一致）；非 https 返回空
+  // 给 https 直链生成代理回退地址（与后端 /api/proxy/audio 包装逻辑一致）；非 https 返回空
   function toProxyFallback(u) {
     if (!u || !u.startsWith('https://')) return ''
-    return toAbsolute(`/api/proxy/s.audio?url=${encodeURIComponent(u)}`)
+    return toAbsolute(`/api/proxy/audio?url=${encodeURIComponent(u)}`)
   }
 
   // 直链播放失败（域名挂了/链接过期/无 CORS/Referer 防盗链被拒）时自动回退代理重试一次，
